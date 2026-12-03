@@ -140,7 +140,7 @@ public class BundleContainer extends Container {
         final BedrockItem[] items = container.getItems();
         for (int i = 0; i < items.length; i++) {
             final BedrockItem item = items[i];
-            if (item.isEmpty() || item.tag() == null) {
+            if (item.isEmpty() || item.tag() == null || container.javaSlot(i) < 0) {
                 continue;
             }
 

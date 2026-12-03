@@ -22,6 +22,7 @@ import com.viaversion.nbt.tag.ListTag;
 import com.viaversion.viaversion.api.connection.StorableObject;
 import com.viaversion.viaversion.api.minecraft.BlockPosition;
 import com.viaversion.viaversion.api.minecraft.Vector3d;
+import com.viaversion.viaversion.api.minecraft.data.StructuredDataKey;
 import com.viaversion.viaversion.api.minecraft.entities.EntityTypes26_3;
 import com.viaversion.viaversion.api.minecraft.entitydata.EntityData;
 import com.viaversion.viaversion.api.minecraft.item.HashedStructuredItem;
@@ -65,7 +66,9 @@ import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.InventorySou
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.InventorySourceType;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.ItemStackNetResult;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.ItemVersion;
+import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.SharedTypes_Legacy_ArmorSlot;
 import net.raphimc.viabedrock.protocol.data.enums.java.generated.ContainerInput;
+import net.raphimc.viabedrock.protocol.data.enums.java.generated.EquipmentSlot;
 import net.raphimc.viabedrock.protocol.model.BedrockItem;
 import net.raphimc.viabedrock.protocol.model.BlockProperties;
 import net.raphimc.viabedrock.protocol.model.CommandData;
@@ -98,6 +101,8 @@ public final class InventoryStackRequestsTest extends UserConnectionImpl impleme
 
     private static final int BEDROCK_DIAMOND = 300;
     private static final int BEDROCK_EMERALD = 301;
+    private static final int BEDROCK_WOLF_ARMOR = 302;
+    private static final int BEDROCK_DIAMOND_HELMET = 303;
     private static final int BEDROCK_PLANKS = -900;
     private static final int BEDROCK_STICK = 280;
     private static final int BEDROCK_BUCKET = 325;
@@ -117,6 +122,9 @@ public final class InventoryStackRequestsTest extends UserConnectionImpl impleme
             protocol.setClientVersion(ProtocolConstants.JAVA_VERSION);
             protocol.setServerVersion(BedrockProtocolVersion.BEDROCK_LATEST);
             protocol.initialize();
+            try (InventoryStackRequestsTest test = new InventoryStackRequestsTest(protocol)) {
+                test.bodyArmor();
+            }
             try (InventoryStackRequestsTest test = new InventoryStackRequestsTest(protocol)) {
                 test.fallingBlocks();
             }
@@ -144,7 +152,7 @@ public final class InventoryStackRequestsTest extends UserConnectionImpl impleme
             try (InventoryStackRequestsTest test = new InventoryStackRequestsTest(protocol)) {
                 test.merchant();
             }
-            System.out.println("Falling block, login, inventory request, chest, workbench and merchant tests passed");
+            System.out.println("Armor, falling block, login, inventory request, chest, workbench and merchant tests passed");
         } finally {
             ToolPlatform.shutdown();
         }
@@ -201,6 +209,78 @@ public final class InventoryStackRequestsTest extends UserConnectionImpl impleme
     @Override
     public <T extends StorableObject> T get(final Class<T> type) {
         return type == ChunkTracker.class && this.chunks != null ? type.cast(this.chunks) : super.get(type);
+    }
+
+    private void bodyArmor() throws Exception {
+        final int containerId = ContainerID.CONTAINER_ID_ARMOR.getValue();
+        final int slot = SharedTypes_Legacy_ArmorSlot.Body.getValue();
+        this.receiveInventorySlot(containerId, slot, 0, 0, 0);
+        check(this.inventory.getArmorContainer().size() == 5 && this.sentToJava.isEmpty(), "An empty body slot must be accepted without updating the Java inventory");
+
+        this.put(new ItemRewriter(this, new ItemEntry[]{
+            itemEntry("diamond", BEDROCK_DIAMOND), itemEntry("wolf_armor", BEDROCK_WOLF_ARMOR), itemEntry("diamond_helmet", BEDROCK_DIAMOND_HELMET)
+        }));
+        this.setItem(9, BEDROCK_DIAMOND, 3, 10);
+        this.receiveInventorySlot(containerId, 0, BEDROCK_DIAMOND_HELMET, 1, 21);
+        this.expectInventorySlot(5, 1);
+        this.receiveInventorySlot(containerId, slot, BEDROCK_WOLF_ARMOR, 1, 20);
+        final int wolfArmor = hashed("minecraft:wolf_armor", 1).identifier();
+        check(this.expectBodyEquipment().identifier() == wolfArmor && this.inventory.getArmorContainer().getItem(slot).netId() == 20,
+            "The body slot was not stored and translated as equipment");
+        check(this.sentToJava.isEmpty(), "The body slot also sent a Java inventory update");
+
+        final ByteBuf damage = Unpooled.buffer().writeByte(1);
+        BedrockTypes.VAR_INT.write(damage, slot);
+        damage.writeShortLE(5);
+        this.receive(Direction.CLIENTBOUND, ClientboundBedrockPackets.PLAYER_ARMOR_DAMAGE, damage);
+        check(Integer.valueOf(5).equals(this.expectBodyEquipment().dataContainer().get(StructuredDataKey.DAMAGE)), "Damage to body armor was lost");
+
+        this.receiveArmorContents(containerId, 4);
+        this.checkArmorLayout();
+        check(this.inventory.getArmorContainer().getItem(slot).netId() == 20, "A four-slot snapshot removed body armor");
+        this.receiveArmorContents(containerId, 5);
+        check(this.expectBodyEquipment().isEmpty(), "A five-slot snapshot failed to clear body armor");
+        this.checkArmorLayout();
+
+        final ByteBuf transaction = Unpooled.buffer().writeByte(0).writeBoolean(false).writeByte(0).writeByte(1);
+        InventoryTypes.INVENTORY_SOURCE.write(transaction, new InventorySource(InventorySourceType.Container_Inventory, containerId, InventorySourceFlags.No_Flag));
+        transaction.writeByte(slot);
+        writeSlotItem(transaction, 0, 0, 0, 0);
+        writeSlotItem(transaction, BEDROCK_WOLF_ARMOR, 1, 22, 0);
+        this.receive(Direction.CLIENTBOUND, ClientboundBedrockPackets.INVENTORY_TRANSACTION, transaction);
+        check(this.expectBodyEquipment().identifier() == wolfArmor, "The inventory transaction failed to equip body armor");
+        this.inventory.getArmorContainer().clearItems();
+        check(this.expectBodyEquipment().isEmpty() && this.sentToJava.isEmpty(), "Clearing armor left body equipment on the client");
+    }
+
+    private Item expectBodyEquipment() {
+        final ByteBuf packet = this.expectJava(ClientboundPackets26_3.SET_EQUIPMENT);
+        try {
+            check(Types.VAR_INT.read(packet) == this.get(EntityTracker.class).getClientPlayer().javaId()
+                && packet.readUnsignedByte() == EquipmentSlot.BODY.ordinal(), "Incorrect Java body equipment address");
+            return VersionedTypes.V26_3.item.read(packet);
+        } finally {
+            packet.release();
+        }
+    }
+
+    private void receiveArmorContents(final int container, final int size) throws Exception {
+        final ByteBuf packet = Unpooled.buffer();
+        BedrockTypes.UNSIGNED_VAR_INT.write(packet, container);
+        BedrockTypes.UNSIGNED_VAR_INT.write(packet, size);
+        writeSlotItem(packet, BEDROCK_DIAMOND_HELMET, 1, 21, 0);
+        for (int i = 1; i < size; i++) {
+            writeSlotItem(packet, 0, 0, 0, 0);
+        }
+        BedrockTypes.FULL_CONTAINER_NAME.write(packet, new FullContainerName(ContainerEnumName.ArmorContainer, null));
+        writeSlotItem(packet, 0, 0, 0, 0);
+        this.receive(Direction.CLIENTBOUND, ClientboundBedrockPackets.INVENTORY_CONTENT, packet);
+    }
+
+    private void checkArmorLayout() {
+        final Item[] inventory = this.expectContent(0);
+        check(inventory.length == 46 && inventory[5].identifier() == hashed("minecraft:diamond_helmet", 1).identifier()
+            && inventory[9].identifier() == diamond(3).identifier() && inventory[9].amount() == 3, "The body slot changed the Java inventory layout");
     }
 
     private void fallingBlocks() throws Exception {
@@ -272,6 +352,7 @@ public final class InventoryStackRequestsTest extends UserConnectionImpl impleme
             this.receive(Direction.CLIENTBOUND, ignored, Unpooled.buffer().writeByte(0));
         }
 
+        this.receiveInventorySlot(ContainerID.CONTAINER_ID_ARMOR.getValue(), SharedTypes_Legacy_ArmorSlot.Body.getValue(), 0, 0, 0);
         this.receiveInventorySlot(ContainerID.CONTAINER_ID_INVENTORY.getValue(), 9, BEDROCK_DIAMOND, 2, 61);
         // Normal transaction, one action from the player inventory, slot 9.
         final ByteBuf transaction = Unpooled.buffer().writeByte(0).writeBoolean(false).writeByte(0).writeByte(1);

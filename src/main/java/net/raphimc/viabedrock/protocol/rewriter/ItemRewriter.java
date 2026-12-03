@@ -26,6 +26,7 @@ import com.viaversion.nbt.tag.Tag;
 import com.viaversion.viaversion.api.Via;
 import com.viaversion.viaversion.api.connection.StoredObject;
 import com.viaversion.viaversion.api.connection.UserConnection;
+import com.viaversion.viaversion.api.protocol.packet.PacketWrapper;
 import com.viaversion.viaversion.api.minecraft.data.StructuredDataContainer;
 import com.viaversion.viaversion.api.minecraft.data.StructuredDataKey;
 import com.viaversion.viaversion.api.minecraft.item.Item;
@@ -36,6 +37,7 @@ import com.viaversion.viaversion.libs.fastutil.ints.Int2ObjectMap;
 import com.viaversion.viaversion.libs.fastutil.ints.Int2ObjectOpenHashMap;
 import com.viaversion.viaversion.libs.fastutil.ints.IntSortedSet;
 import com.viaversion.viaversion.util.Key;
+import io.netty.buffer.ByteBuf;
 import net.raphimc.viabedrock.ViaBedrock;
 import net.raphimc.viabedrock.api.model.BlockState;
 import net.raphimc.viabedrock.api.resourcepack.definition.ItemDefinitions;
@@ -69,7 +71,7 @@ public class ItemRewriter extends StoredObject {
     private final BiMap<String, Integer> items;
     private final Set<String> componentItems;
     private final Int2ObjectMap<IntSortedSet> blockItemValidBlockStates;
-    private final Type<BedrockItem> itemType;
+    private final BedrockItemType itemType;
     private final Type<BedrockItem> optionalItemType;
     private final Type<BedrockItem[]> itemArrayType;
     private final Type<BedrockItem> newItemType;
@@ -301,6 +303,30 @@ public class ItemRewriter extends StoredObject {
 
     public Type<BedrockItem> itemType() {
         return this.itemType;
+    }
+
+    public BedrockItem readRecipeResult(final ByteBuf buffer) {
+        return this.itemType.readRecipeResult(buffer);
+    }
+
+    public void writeStackRequestResult(final PacketWrapper wrapper, final BedrockItem item) {
+        BedrockItemType.writeStackRequestResult(wrapper, this.items.inverse().get(item.identifier()), item);
+    }
+
+    public int maxStackSize(final BedrockItem item) {
+        final Item javaItem = this.javaItem(item);
+        if (javaItem.isEmpty()) {
+            return 64;
+        }
+        final Integer stackSize = javaItem.dataContainer().get(StructuredDataKey.MAX_STACK_SIZE);
+        return stackSize != null ? stackSize : BedrockProtocol.MAPPINGS.getJavaItemStackSize(javaItem.identifier());
+    }
+
+    public void setDefaultBlockState(final BedrockItem item) {
+        final IntSortedSet blockStates = this.blockItemValidBlockStates.get(item.identifier());
+        if (blockStates != null) {
+            item.setBlockRuntimeId(blockStates.firstInt());
+        }
     }
 
     public Type<BedrockItem> optionalItemType() {

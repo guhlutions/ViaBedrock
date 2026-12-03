@@ -22,6 +22,9 @@ import com.viaversion.viaversion.api.protocol.packet.PacketWrapper;
 import com.viaversion.viaversion.api.type.Types;
 import net.raphimc.viabedrock.ViaBedrock;
 import net.raphimc.viabedrock.api.model.container.Container;
+import net.raphimc.viabedrock.api.model.container.MenuContainer;
+import net.raphimc.viabedrock.api.model.container.MerchantContainer;
+import net.raphimc.viabedrock.api.model.container.StationContainer;
 import net.raphimc.viabedrock.api.model.container.player.InventoryContainer;
 import net.raphimc.viabedrock.api.util.PacketFactory;
 import net.raphimc.viabedrock.protocol.BedrockProtocol;
@@ -31,7 +34,6 @@ import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.ContainerEnu
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.ContainerType;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.InteractPacketPayload_Action;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.ItemStackNetResult;
-import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.ItemStackRequestActionType;
 import net.raphimc.viabedrock.protocol.model.BedrockItem;
 import net.raphimc.viabedrock.protocol.model.FullContainerName;
 import net.raphimc.viabedrock.protocol.model.inventory.BedrockInventoryTransaction;
@@ -48,6 +50,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BiPredicate;
 
 public final class InventoryStackRequests {
 
@@ -57,7 +60,7 @@ public final class InventoryStackRequests {
     private final UserConnection user;
     private final InventoryTracker inventory;
     private final InventoryClick.Slot cursor;
-    private final Deque<InventoryClick> clicks = new ArrayDeque<>();
+    private final Deque<MenuAction> clicks = new ArrayDeque<>();
 
     private int nextRequestId = -1;
     private PendingRequest pending;
@@ -94,7 +97,7 @@ public final class InventoryStackRequests {
             return;
         }
 
-        this.clicks.addLast(click);
+        this.clicks.addLast(new MenuAction(click.containerId(), (screen, plan) -> click.plan(this.inventory, screen, this.user.get(ItemRewriter.class), plan)));
         if (current == null && this.openDeadline == 0) {
             this.openDeadline = System.nanoTime() + TIMEOUT;
             final PacketWrapper interact = PacketWrapper.create(ServerboundBedrockPackets.INTERACT, this.user);
@@ -104,6 +107,57 @@ public final class InventoryStackRequests {
             interact.sendToServer(BedrockProtocol.class);
         }
         this.drainClicks(false);
+    }
+
+    public void selectTrade(final int index) {
+        if (!(this.inventory.getCurrentContainer() instanceof MerchantContainer merchant) || this.closingContainer != null
+            || merchant.offer(index) == null || this.clicks.size() >= MAX_QUEUED_CLICKS) {
+            return;
+        }
+        this.clicks.addLast(new MenuAction(Byte.toUnsignedInt(merchant.javaContainerId()),
+            (screen, plan) -> screen == merchant && this.fillTrade(merchant, index, plan)));
+        this.drainClicks(true);
+    }
+
+    private boolean fillTrade(final MerchantContainer merchant, final int index, final InventoryClick.Plan plan) {
+        final MerchantContainer.Offer offer = merchant.offer(index);
+        if (offer == null) {
+            return false;
+        }
+        merchant.select(index);
+        final ItemRewriter rewriter = this.user.get(ItemRewriter.class);
+        final InventoryClick.Slot[] player = InventoryClick.playerSlots(this.inventory, false);
+        for (int i = 0; i < merchant.inputCount(); i++) {
+            final InventoryClick.Slot input = InventoryClick.stationInput(merchant, i);
+            if ((offer.soldOut() || !offer.accepts(i, plan.item(input))) && !plan.returnToInventory(input, player, rewriter, false)) {
+                return false;
+            }
+        }
+        if (offer.soldOut()) {
+            return true;
+        }
+        for (int i = 0; i < merchant.inputCount(); i++) {
+            if (offer.price(i) == 0) {
+                continue;
+            }
+            final InventoryClick.Slot input = InventoryClick.stationInput(merchant, i);
+            for (InventoryClick.Slot source : player) {
+                final BedrockItem item = plan.item(source);
+                final BedrockItem current = plan.item(input);
+                if (!offer.accepts(i, item) || !current.isEmpty() && !InventoryClick.canStack(current, item)) {
+                    continue;
+                }
+                final int room = rewriter.maxStackSize(item) - InventoryClick.amount(current);
+                if (room <= 0) {
+                    break;
+                }
+                final int count = Math.min(room, item.amount());
+                if (!plan.transfer(source, input, count)) {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     void containerOpened(final Container container) {
@@ -160,6 +214,9 @@ public final class InventoryStackRequests {
             final ItemStackNetResult result = ItemStackNetResult.getByValue(status);
             if (result == ItemStackNetResult.Success) {
                 final boolean applied = this.applyResponse(slots);
+                if (this.pending.screen == this.inventory.getCurrentContainer() && this.pending.plan.onAccepted != null) {
+                    this.pending.plan.onAccepted.run();
+                }
                 if (!applied) {
                     ViaBedrock.getPlatform().getLogger().warning("Refreshing the inventory after an out-of-sync reply for request " + requestId);
                 }
@@ -178,12 +235,12 @@ public final class InventoryStackRequests {
             return;
         }
 
-        InventoryClick click;
+        MenuAction click;
         while ((click = this.clicks.pollFirst()) != null) {
             final GameSessionStorage game = this.user.get(GameSessionStorage.class);
             final InventoryClick.Plan plan = new InventoryClick.Plan(this.nextRequestId);
             if (!game.isInventoryServerAuthoritative() || click.containerId() != Byte.toUnsignedInt(current.javaContainerId())
-                || !click.plan(this.inventory, current, this.user.get(ItemRewriter.class), plan)) {
+                || !click.planner().test(current, plan)) {
                 this.clicks.clear();
                 if (plan.missingStackId) {
                     this.requestInventorySnapshot();
@@ -198,9 +255,9 @@ public final class InventoryStackRequests {
         }
 
         if (this.closingContainer == current) {
-            final InventoryClick.Plan returnCursor = this.returnCursor();
-            if (returnCursor != null) {
-                this.send(current, returnCursor, true);
+            final InventoryClick.Plan returns = this.returnHeldItems(current);
+            if (returns != null) {
+                this.send(current, returns, true);
             } else {
                 this.finishClose(current);
             }
@@ -222,25 +279,18 @@ public final class InventoryStackRequests {
         wrapper.write(BedrockTypes.VAR_INT, plan.requestId);
         wrapper.write(BedrockTypes.UNSIGNED_VAR_INT, plan.actions.size());
         for (InventoryClick.Action action : plan.actions) {
-            wrapper.write(BedrockTypes.UNSIGNED_VAR_INT, action.type().getValue()); // action variant
-            wrapper.write(Types.BYTE, (byte) action.type().getValue()); // action type
-            if (action.type() != ItemStackRequestActionType.Swap) {
-                wrapper.write(Types.UNSIGNED_BYTE, (short) action.count());
-            }
-            writeSlot(wrapper, action.source());
-            if (action.destination() != null) {
-                writeSlot(wrapper, action.destination());
-            } else {
-                wrapper.write(Types.BOOLEAN, false); // drop randomly
-            }
+            final int type = action.type().getValue();
+            wrapper.write(BedrockTypes.UNSIGNED_VAR_INT, type >= 9 ? type - 2 : type); // The variant omits the two removed container actions.
+            wrapper.write(Types.BYTE, (byte) type);
+            action.payload().accept(wrapper);
         }
         wrapper.write(BedrockTypes.UNSIGNED_VAR_INT, 0); // strings to filter
         wrapper.write(BedrockTypes.INT_LE, -1); // filter origin
     }
 
-    private static void writeSlot(final PacketWrapper wrapper, final InventoryClick.SlotReference reference) {
-        wrapper.write(BedrockTypes.FULL_CONTAINER_NAME, new FullContainerName(reference.slot().name(), null));
-        wrapper.write(Types.UNSIGNED_BYTE, (short) reference.slot().networkIndex());
+    static void writeSlot(final PacketWrapper wrapper, final InventoryClick.SlotReference reference) {
+        wrapper.write(BedrockTypes.FULL_CONTAINER_NAME, new FullContainerName(reference.name(), null));
+        wrapper.write(Types.UNSIGNED_BYTE, (short) reference.networkIndex());
         wrapper.write(BedrockTypes.INT_LE, reference.stackId()); // The stack ID in a request slot is a fixed-width field.
     }
 
@@ -307,12 +357,25 @@ public final class InventoryStackRequests {
         return true;
     }
 
-    private InventoryClick.Plan returnCursor() {
+    private InventoryClick.Plan returnHeldItems(final Container screen) {
+        final InventoryClick.Plan plan = new InventoryClick.Plan(this.nextRequestId);
+        if (screen instanceof StationContainer station) {
+            final ItemRewriter rewriter = this.user.get(ItemRewriter.class);
+            final InventoryClick.Slot[] player = InventoryClick.playerSlots(this.inventory, false);
+            if (!plan.returnToInventory(this.cursor, player, rewriter, true)) {
+                return null;
+            }
+            for (int i = 0; i < station.inputCount(); i++) {
+                if (!plan.returnToInventory(InventoryClick.stationInput(station, i), player, rewriter, true)) {
+                    return null;
+                }
+            }
+            return plan.actions.isEmpty() ? null : plan;
+        }
         final BedrockItem held = this.cursor.item();
         if (held.isEmpty()) {
             return null;
         }
-        final InventoryClick.Plan plan = new InventoryClick.Plan(this.nextRequestId);
         if (this.cursorSource != null && InventoryClick.amount(this.cursorSource.item()) + held.amount() <= this.cursorSourceCapacity
             && plan.transfer(this.cursor, this.cursorSource, held.amount())) {
             return plan;
@@ -367,9 +430,12 @@ public final class InventoryStackRequests {
     private void syncJavaInventory() {
         PacketFactory.sendJavaContainerSetContent(this.user, this.inventory.getInventoryContainer());
         final Container current = this.inventory.getCurrentContainer();
-        if (current != null && current.type() != ContainerType.INVENTORY) {
-            PacketFactory.sendJavaContainerSetContent(this.user, current);
+        if (current instanceof MenuContainer menu && menu.isReady()) {
+            PacketFactory.sendJavaContainerSetContent(this.user, menu);
         }
+    }
+
+    private record MenuAction(int containerId, BiPredicate<Container, InventoryClick.Plan> planner) {
     }
 
     record ResponseSlot(ContainerEnumName name, int slot, int amount, Integer stackId) {

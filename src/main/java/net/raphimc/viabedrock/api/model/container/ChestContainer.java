@@ -20,13 +20,38 @@ package net.raphimc.viabedrock.api.model.container;
 import com.viaversion.viaversion.api.connection.UserConnection;
 import com.viaversion.viaversion.api.minecraft.BlockPosition;
 import com.viaversion.viaversion.libs.mcstructs.text.TextComponent;
+import com.viaversion.viaversion.libs.mcstructs.text.components.TranslationComponent;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.ContainerType;
 import net.raphimc.viabedrock.protocol.data.generated.bedrock.CustomBlockTags;
+import net.raphimc.viabedrock.protocol.model.BedrockItem;
 
-public class ChestContainer extends Container {
+public class ChestContainer extends MenuContainer {
 
     public ChestContainer(final UserConnection user, final byte containerId, final TextComponent title, final BlockPosition position, final int size) {
         super(user, containerId, ContainerType.CONTAINER, title, position, size, CustomBlockTags.CHEST, CustomBlockTags.TRAPPED_CHEST);
+    }
+
+    @Override
+    public boolean isReady() {
+        return this.size() != 0;
+    }
+
+    @Override
+    public int javaMenuType() {
+        return this.size() == 54 ? 5 : super.javaMenuType(); // GENERIC_9X6
+    }
+
+    @Override
+    public TextComponent title() {
+        return this.title != null ? this.title : new TranslationComponent(this.size() == 54 ? "container.chestDouble" : "container.chest");
+    }
+
+    @Override
+    public boolean setItems(final BedrockItem[] items) {
+        if (!this.isReady() && (items.length == 27 || items.length == 54)) {
+            this.items = BedrockItem.emptyArray(items.length);
+        }
+        return super.setItems(items);
     }
 
 }

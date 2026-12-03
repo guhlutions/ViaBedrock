@@ -113,6 +113,7 @@ public class BedrockMappingData extends MappingDataBase {
     // Items
     private ItemUpgrader bedrockItemUpgrader;
     private BiMap<String, Integer> javaItems;
+    private Int2IntMap javaItemStackSizes;
     private Set<String> bedrockBlockItems;
     private Set<String> bedrockMetaItems;
     private Map<String, Set<String>> bedrockItemTags;
@@ -416,6 +417,15 @@ public class BedrockMappingData extends MappingDataBase {
             this.javaItems = HashBiMap.create(javaItemsJson.size());
             for (int i = 0; i < javaItemsJson.size(); i++) {
                 this.javaItems.put(Key.namespaced(javaItemsJson.get(i).getAsString()), i);
+            }
+            final JsonObject javaStackSizesJson = this.readJson("java/item_stack_sizes.json");
+            this.javaItemStackSizes = new Int2IntOpenHashMap(javaStackSizesJson.size());
+            this.javaItemStackSizes.defaultReturnValue(64);
+            for (Map.Entry<String, JsonElement> entry : javaStackSizesJson.entrySet()) {
+                final Integer javaId = this.javaItems.get(entry.getKey());
+                if (javaId != null) {
+                    this.javaItemStackSizes.put(javaId.intValue(), entry.getValue().getAsInt());
+                }
             }
 
             final JsonArray bedrockItemsJson = this.readJson("bedrock/runtime_item_states.json", JsonArray.class);
@@ -1135,6 +1145,10 @@ public class BedrockMappingData extends MappingDataBase {
 
     public BiMap<String, Integer> getJavaItems() {
         return this.javaItems;
+    }
+
+    public int getJavaItemStackSize(final int identifier) {
+        return this.javaItemStackSizes.get(identifier);
     }
 
     public Set<String> getBedrockBlockItems() {

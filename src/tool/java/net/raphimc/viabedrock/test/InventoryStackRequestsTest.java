@@ -17,44 +17,64 @@
  */
 package net.raphimc.viabedrock.test;
 
+import com.viaversion.nbt.tag.CompoundTag;
+import com.viaversion.nbt.tag.ListTag;
+import com.viaversion.viaversion.api.connection.StorableObject;
 import com.viaversion.viaversion.api.minecraft.BlockPosition;
+import com.viaversion.viaversion.api.minecraft.Vector3d;
+import com.viaversion.viaversion.api.minecraft.entities.EntityTypes26_3;
 import com.viaversion.viaversion.api.minecraft.item.HashedStructuredItem;
+import com.viaversion.viaversion.api.minecraft.item.Item;
 import com.viaversion.viaversion.api.protocol.packet.Direction;
 import com.viaversion.viaversion.api.protocol.packet.PacketType;
 import com.viaversion.viaversion.api.protocol.packet.State;
 import com.viaversion.viaversion.api.type.Types;
+import com.viaversion.viaversion.api.type.types.version.VersionedTypes;
 import com.viaversion.viaversion.connection.UserConnectionImpl;
 import com.viaversion.viaversion.exception.CancelException;
 import com.viaversion.viaversion.protocol.ProtocolPipelineImpl;
 import com.viaversion.viaversion.protocol.packet.PacketWrapperImpl;
+import com.viaversion.viaversion.protocols.v26_2to26_3.packet.ClientboundPackets26_3;
 import com.viaversion.viaversion.protocols.v26_2to26_3.packet.ServerboundPackets26_3;
+import com.vdurmont.semver4j.Semver;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.ByteBufUtil;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.embedded.EmbeddedChannel;
 import net.raphimc.viabedrock.api.BedrockProtocolVersion;
 import net.raphimc.viabedrock.api.model.entity.ClientPlayerEntity;
+import net.raphimc.viabedrock.api.model.entity.Entity;
 import net.raphimc.viabedrock.protocol.BedrockProtocol;
 import net.raphimc.viabedrock.protocol.ClientboundBedrockPackets;
 import net.raphimc.viabedrock.protocol.ServerboundBedrockPackets;
 import net.raphimc.viabedrock.protocol.data.ProtocolConstants;
+import net.raphimc.viabedrock.protocol.data.enums.Dimension;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.ContainerEnumName;
+import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.ContainerID;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.ContainerType;
+import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.GameType;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.ItemStackNetResult;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.ItemVersion;
 import net.raphimc.viabedrock.protocol.data.enums.java.generated.ContainerInput;
 import net.raphimc.viabedrock.protocol.model.BedrockItem;
+import net.raphimc.viabedrock.protocol.model.BlockProperties;
+import net.raphimc.viabedrock.protocol.model.FullContainerName;
 import net.raphimc.viabedrock.protocol.model.ItemEntry;
 import net.raphimc.viabedrock.protocol.model.PlayerAbilities;
+import net.raphimc.viabedrock.protocol.model.Position3f;
+import net.raphimc.viabedrock.protocol.rewriter.BlockStateRewriter;
 import net.raphimc.viabedrock.protocol.rewriter.ItemRewriter;
+import net.raphimc.viabedrock.protocol.storage.ChunkTracker;
 import net.raphimc.viabedrock.protocol.storage.EntityTracker;
 import net.raphimc.viabedrock.protocol.storage.GameSessionStorage;
 import net.raphimc.viabedrock.protocol.storage.InventoryTracker;
+import net.raphimc.viabedrock.protocol.storage.ResourcePackStorage;
 import net.raphimc.viabedrock.protocol.types.BedrockTypes;
 import net.raphimc.viabedrock.tool.ToolPlatform;
 
 import java.util.ArrayDeque;
 import java.util.Deque;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -62,9 +82,15 @@ public final class InventoryStackRequestsTest extends UserConnectionImpl impleme
 
     private static final int BEDROCK_DIAMOND = 300;
     private static final int BEDROCK_EMERALD = 301;
+    private static final int BEDROCK_PLANKS = -900;
+    private static final int BEDROCK_STICK = 280;
+    private static final int BEDROCK_BUCKET = 325;
+    private static final BlockPosition TARGET = new BlockPosition(0, 64, 0);
     private final Deque<SentPacket> sent = new ArrayDeque<>();
+    private final Deque<SentPacket> sentToJava = new ArrayDeque<>();
     private final BedrockProtocol protocol;
     private final InventoryTracker inventory;
+    private ChunkTracker chunks;
     private int corrections;
 
     public static void main(final String[] args) throws Exception {
@@ -87,7 +113,16 @@ public final class InventoryStackRequestsTest extends UserConnectionImpl impleme
             try (InventoryStackRequestsTest test = new InventoryStackRequestsTest(protocol)) {
                 test.concurrentServerUpdate();
             }
-            System.out.println("Inventory request tests passed");
+            try (InventoryStackRequestsTest test = new InventoryStackRequestsTest(protocol)) {
+                test.chestSizes();
+            }
+            try (InventoryStackRequestsTest test = new InventoryStackRequestsTest(protocol)) {
+                test.workbench();
+            }
+            try (InventoryStackRequestsTest test = new InventoryStackRequestsTest(protocol)) {
+                test.merchant();
+            }
+            System.out.println("Inventory request, chest, workbench and merchant tests passed");
         } finally {
             ToolPlatform.shutdown();
         }
@@ -104,11 +139,318 @@ public final class InventoryStackRequestsTest extends UserConnectionImpl impleme
         this.get(GameSessionStorage.class).setInventoryServerAuthoritative(true);
         final EntityTracker entities = new EntityTracker(this);
         this.put(entities);
-        entities.addEntity(new ClientPlayerEntity(this, 1L, UUID.randomUUID(), new PlayerAbilities(1L, (byte) 1, (byte) 0)), false);
+        final ClientPlayerEntity player = new ClientPlayerEntity(this, 1L, UUID.randomUUID(), new PlayerAbilities(1L, (byte) 1, (byte) 0));
+        player.setPosition(new Position3f(0.5F, 65.5F, 1.5F));
+        player.setGameType(GameType.Survival);
+        entities.addEntity(player, false);
         this.put(new ItemRewriter(this, new ItemEntry[]{
             new ItemEntry("minecraft:diamond", BEDROCK_DIAMOND, false, ItemVersion.None, null),
             new ItemEntry("minecraft:emerald", BEDROCK_EMERALD, false, ItemVersion.None, null)
         }));
+    }
+
+    private void prepareMenus(final String block) {
+        this.put(new ResourcePackStorage(List.of()));
+        this.get(GameSessionStorage.class).setBedrockVanillaVersion(new Semver("1.26.60"));
+        this.get(GameSessionStorage.class).setLevelGameType(GameType.Survival);
+        final BlockStateRewriter blocks = new BlockStateRewriter(new BlockProperties[0], true);
+        this.put(blocks);
+        final int blockState = blocks.validBlockStates(block).firstInt();
+        this.chunks = new ChunkTracker(this, Dimension.OVERWORLD) {
+            @Override
+            public int getBlockState(final BlockPosition position) {
+                return blockState;
+            }
+        };
+        this.put(new ItemRewriter(this, new ItemEntry[]{
+            itemEntry("diamond", BEDROCK_DIAMOND), itemEntry("emerald", BEDROCK_EMERALD), itemEntry("oak_planks", BEDROCK_PLANKS),
+            itemEntry("stick", BEDROCK_STICK), itemEntry("bucket", BEDROCK_BUCKET)
+        }));
+    }
+
+    private static ItemEntry itemEntry(final String name, final int id) {
+        return new ItemEntry("minecraft:" + name, id, false, ItemVersion.None, null);
+    }
+
+    @Override
+    public <T extends StorableObject> T get(final Class<T> type) {
+        return type == ChunkTracker.class && this.chunks != null ? type.cast(this.chunks) : super.get(type);
+    }
+
+    private void chestSizes() throws Exception {
+        this.prepareMenus("minecraft:chest");
+        this.open();
+        this.closeScreen(0);
+        this.expect(ServerboundBedrockPackets.CONTAINER_CLOSE);
+        this.sentToJava.clear();
+
+        this.interactWithBlock();
+        this.open(6, ContainerType.CONTAINER);
+        check(this.sentToJava.isEmpty(), "Chest opened before the server sent its size");
+        this.receive(Direction.CLIENTBOUND, ClientboundBedrockPackets.CONTAINER_CLOSE,
+            Unpooled.buffer().writeByte(5).writeByte(ContainerType.NONE.getValue()).writeBoolean(false));
+        this.setItem(9, BEDROCK_EMERALD, 2, 15);
+        this.chestContents(6, 27);
+        this.expectOpen(6, 2);
+        final Item[] smallChest = this.expectContent(6);
+        check(smallChest.length == 63 && smallChest[27].identifier() == hashed("minecraft:emerald", 2).identifier(), "Incorrect single-chest layout");
+        this.closeScreen(6);
+        this.expect(ServerboundBedrockPackets.CONTAINER_CLOSE);
+        this.sentToJava.clear();
+
+        this.open(200, ContainerType.CONTAINER);
+        this.chestContents(200, 54);
+        this.expectOpen(200, 5);
+        final Item[] largeChest = this.expectContent(200);
+        check(largeChest.length == 90 && largeChest[53].amount() == 3 && largeChest[54].amount() == 2, "Incorrect double-chest layout");
+        this.click(200, 53, 0, ContainerInput.PICKUP, Map.of(53, HashedStructuredItem.empty()), diamond(3));
+        this.expectRequest("0101010000030700352a0000003b00000000000000ffffffff");
+        this.accept(-1, new Slot(ContainerEnumName.LevelEntityContainer, 53, 0, 0), Slot.cursor(3, 70));
+        check(this.inventory.getCurrentContainer().getItem(53).isEmpty() && this.inventory.getHudContainer().getItem(0).netId() == 70,
+            "The lower half of the double chest could not be moved");
+    }
+
+    private void workbench() throws Exception {
+        this.prepareMenus("minecraft:crafting_table");
+        this.sendRecipes();
+        this.interactWithBlock();
+        this.open(7, ContainerType.WORKBENCH);
+        this.expectOpen(7, BedrockProtocol.MAPPINGS.getBedrockToJavaContainers().get(ContainerType.WORKBENCH));
+        check(this.expectContent(7).length == 46, "Incorrect workbench layout");
+        this.inventory.tick();
+        check(this.sent.isEmpty() && this.inventory.getCurrentContainer() != null, "Workbench closed while next to the block");
+        this.updateHud(36, BEDROCK_PLANKS, 2, 31);
+        check(this.expectContent(7)[0].isEmpty(), "A single plank produced a result");
+        this.updateHud(39, BEDROCK_PLANKS, 2, 32);
+        check(this.expectContent(7)[0].amount() == 4, "The offset, tag-based stick recipe had no output");
+
+        this.click(7, 0, 0, ContainerInput.QUICK_MOVE, Map.of(), HashedStructuredItem.empty());
+        final String request = this.expect(ServerboundBedrockPackets.ITEM_STACK_REQUEST);
+        check(request.startsWith("0101050a0c4d0212140101010f6d696e6563726166743a737469636b"), "Craft lost the server recipe ID or result descriptor: " + request);
+        check(request.contains("0505020d00241f0000000505020d0027200000000101083c0032ffffffff1c000800000000"),
+            "Craft did not consume both inputs and transfer eight sticks: " + request);
+        check(this.inventory.getHudContainer().getItem(36).amount() == 2 && this.inventory.getInventoryContainer().getItem(8).isEmpty(), "Craft changed before acknowledgement");
+        this.accept(-1, Slot.crafting(36, 0, 0), Slot.crafting(39, 0, 0), Slot.hotbar(8, 8, 51));
+        check(this.inventory.getHudContainer().getItem(36).isEmpty() && this.inventory.getInventoryContainer().getItem(8).netId() == 51,
+            "Craft acceptance did not apply the ingredients and result");
+        this.sentToJava.clear();
+
+        this.updateHud(32, BEDROCK_DIAMOND, 1, 62);
+        this.expectContent(7);
+        this.updateHud(40, BEDROCK_EMERALD, 1, 63);
+        check(this.expectContent(7)[0].amount() == 1, "The shapeless recipe did not match unordered inputs");
+        this.click(7, 0, 0, ContainerInput.PICKUP, Map.of(), HashedStructuredItem.empty());
+        final String withRemainder = this.expect(ServerboundBedrockPackets.ITEM_STACK_REQUEST);
+        check(withRemainder.contains("0606000000013c0032fdffffff3b0000000000000606010101013c0032fdffffff1d000900000000"),
+            "Craft did not move both the result and the empty bucket: " + withRemainder);
+        this.accept(-3, Slot.crafting(32, 0, 0), Slot.crafting(40, 0, 0), Slot.cursor(1, 71), Slot.inventory(9, 1, 72));
+        check(this.inventory.getHudContainer().getItem(0).identifier() == BEDROCK_STICK && this.inventory.getInventoryContainer().getItem(9).identifier() == BEDROCK_BUCKET,
+            "Craft did not preserve the remainder");
+
+        this.click(7, 1, 0, ContainerInput.PICKUP, Map.of(1, hashed("minecraft:stick", 1)), HashedStructuredItem.empty());
+        this.expectRequest("0109010101013b0000470000000d00200000000000ffffffff");
+        this.accept(-5, Slot.cursor(0, 0), Slot.crafting(32, 1, 73));
+        this.closeScreen(7);
+        this.expect(ServerboundBedrockPackets.ITEM_STACK_REQUEST);
+        this.accept(-7, Slot.crafting(32, 0, 0), Slot.hotbar(8, 9, 74));
+        this.expect(ServerboundBedrockPackets.CONTAINER_CLOSE);
+        check(this.inventory.getHudContainer().getItem(32).isEmpty(), "Closing the workbench stranded an ingredient");
+    }
+
+    private void merchant() throws Exception {
+        this.prepareMenus("minecraft:chest");
+        this.setItem(9, BEDROCK_DIAMOND, 5, 40);
+        this.setItem(10, BEDROCK_EMERALD, 1, 41);
+        final Entity trader = new Entity(this, 2, 2, "minecraft:villager_v2", 2, UUID.randomUUID(), EntityTypes26_3.VILLAGER);
+        trader.setPosition(new Position3f(0.5F, 64, 0.5F));
+        this.get(EntityTracker.class).addEntity(trader, false);
+        final ByteBuf interact = Unpooled.buffer().writeByte(2).writeByte(0);
+        Types.LOW_PRECISION_VECTOR.write(interact, new Vector3d(0, 1, 0));
+        interact.writeBoolean(false);
+        this.receive(Direction.SERVERBOUND, ServerboundPackets26_3.INTERACT, interact);
+        this.expect(ServerboundBedrockPackets.INVENTORY_TRANSACTION);
+        this.sendOffers(0);
+        this.expectOpen(8, BedrockProtocol.MAPPINGS.getBedrockToJavaContainers().get(ContainerType.TRADE));
+        final ByteBuf offers = this.expectJava(ClientboundPackets26_3.MERCHANT_OFFERS);
+        try {
+            check(Types.VAR_INT.read(offers) == 8 && Types.VAR_INT.read(offers) == 2, "Java must get only unlocked offers");
+            check(Types.VAR_INT.read(offers) == diamond(1).identifier() && Types.VAR_INT.read(offers) == 1 && Types.VAR_INT.read(offers) == 0,
+                "The first merchant cost was not sent in Java format");
+        } finally {
+            offers.release();
+        }
+        check(this.expectContent(8).length == 39, "Incorrect merchant layout");
+        this.receive(Direction.SERVERBOUND, ServerboundPackets26_3.SELECT_TRADE, Unpooled.buffer().writeByte(0));
+        this.expectRequest("0101010101051d0009280000002f00040000000000ffffffff");
+        final Slot firstCost = new Slot(ContainerEnumName.Trade2Ingredient1Container, 4, 5, 50);
+        this.accept(-1, Slot.inventory(9, 0, 0), firstCost);
+        this.expectContent(0);
+        check(this.expectContent(8)[2].identifier() == hashed("minecraft:emerald", 1).identifier(), "Filling the trade did not produce the preview");
+        this.click(8, 2, 0, ContainerInput.PICKUP, Map.of(), HashedStructuredItem.empty());
+        this.expectRequest("0105030a0c03010505022f0004320000000000013c0032fdffffff3b00000000000000ffffffff");
+        this.receive(Direction.CLIENTBOUND, ClientboundBedrockPackets.ITEM_STACK_RESPONSE, Unpooled.buffer().writeByte(1)
+            .writeByte(ItemStackNetResult.Error.getValue()).writeByte(5).writeBoolean(false));
+        check(this.inventory.getHudContainer().getItem(4).amount() == 5 && this.inventory.getHudContainer().getItem(0).isEmpty(),
+            "A rejected trade still charged or gave items");
+        this.click(8, 2, 0, ContainerInput.PICKUP, Map.of(), HashedStructuredItem.empty());
+        this.expect(ServerboundBedrockPackets.ITEM_STACK_REQUEST);
+        this.accept(-5, new Slot(ContainerEnumName.Trade2Ingredient1Container, 4, 3, 53), Slot.cursor(1, 54));
+        check(this.inventory.getHudContainer().getItem(4).amount() == 3 && this.inventory.getHudContainer().getItem(0).netId() == 54,
+            "The confirmed trade did not update its inputs and output");
+        this.sentToJava.clear();
+        this.sendOffers(1);
+        this.expectJava(ClientboundPackets26_3.MERCHANT_OFFERS).release();
+        this.expectContent(8);
+
+        this.receive(Direction.SERVERBOUND, ServerboundPackets26_3.SELECT_TRADE, Unpooled.buffer().writeByte(1));
+        this.expectRequest("010d010101011d000a290000003000050000000000ffffffff");
+        this.accept(-7, Slot.inventory(10, 0, 0), new Slot(ContainerEnumName.Trade2Ingredient2Container, 5, 1, 58));
+        this.click(8, 2, 0, ContainerInput.QUICK_MOVE, Map.of(), hashed("minecraft:emerald", 1));
+        final String secondTrade = this.expect(ServerboundBedrockPackets.ITEM_STACK_REQUEST);
+        check(secondTrade.contains("0505012f0004350000000505013000053a000000"), "Second trade did not consume both ingredients");
+        this.accept(-9, new Slot(ContainerEnumName.Trade2Ingredient1Container, 4, 2, 59),
+            new Slot(ContainerEnumName.Trade2Ingredient2Container, 5, 0, 0), Slot.hotbar(8, 1, 60));
+        check(this.inventory.getInventoryContainer().getItem(8).identifier() == BEDROCK_STICK, "Shift-click did not transfer the merchant's result");
+        this.closeScreen(8);
+        this.expect(ServerboundBedrockPackets.ITEM_STACK_REQUEST);
+        check(this.sent.isEmpty(), "The merchant closed before returning the inputs and cursor");
+        this.accept(-11, Slot.inventory(9, 1, 67), Slot.inventory(10, 2, 68), Slot.cursor(0, 0),
+            new Slot(ContainerEnumName.Trade2Ingredient1Container, 4, 0, 0));
+        this.expect(ServerboundBedrockPackets.CONTAINER_CLOSE);
+        check(this.inventory.getHudContainer().getItem(4).isEmpty() && this.inventory.getHudContainer().getItem(5).isEmpty(), "Closing a merchant stranded the payment items");
+    }
+
+    private void interactWithBlock() throws Exception {
+        final ByteBuf interact = Unpooled.buffer().writeByte(0);
+        Types.BLOCK_POSITION1_14.write(interact, TARGET);
+        interact.writeByte(3).writeFloat(0.5F).writeFloat(0.5F).writeFloat(1).writeBoolean(false).writeBoolean(false).writeByte(1);
+        this.receive(Direction.SERVERBOUND, ServerboundPackets26_3.USE_ITEM_ON, interact);
+        this.expect(ServerboundBedrockPackets.PLAYER_ACTION);
+        this.expect(ServerboundBedrockPackets.INVENTORY_TRANSACTION);
+        this.expect(ServerboundBedrockPackets.PLAYER_ACTION);
+        this.expectJava(ClientboundPackets26_3.BLOCK_CHANGED_ACK).release();
+    }
+
+    private void chestContents(final int container, final int size) throws Exception {
+        final ByteBuf packet = Unpooled.buffer();
+        BedrockTypes.UNSIGNED_VAR_INT.write(packet, container);
+        BedrockTypes.UNSIGNED_VAR_INT.write(packet, size);
+        for (int i = 0; i < size - 1; i++) {
+            writeSlotItem(packet, 0, 0, 0, 0);
+        }
+        writeSlotItem(packet, BEDROCK_DIAMOND, 3, 42, 0);
+        BedrockTypes.FULL_CONTAINER_NAME.write(packet, new FullContainerName(ContainerEnumName.LevelEntityContainer, null));
+        writeSlotItem(packet, 0, 0, 0, 0);
+        this.receive(Direction.CLIENTBOUND, ClientboundBedrockPackets.INVENTORY_CONTENT, packet);
+    }
+
+    private void updateHud(final int index, final int id, final int count, final int stackId) throws Exception {
+        final ByteBuf packet = Unpooled.buffer();
+        BedrockTypes.UNSIGNED_VAR_INT.write(packet, ContainerID.CONTAINER_ID_PLAYER_ONLY_UI.getValue());
+        BedrockTypes.UNSIGNED_VAR_INT.write(packet, index);
+        packet.writeBoolean(false).writeBoolean(false); // No optional container name or storage item.
+        final int blockState = id == BEDROCK_PLANKS ? this.get(BlockStateRewriter.class).validBlockStates("minecraft:oak_planks").firstInt() : 0;
+        writeSlotItem(packet, id, count, stackId, blockState);
+        this.receive(Direction.CLIENTBOUND, ClientboundBedrockPackets.INVENTORY_SLOT, packet);
+    }
+
+    private static void writeSlotItem(final ByteBuf packet, final int id, final int count, final int stackId, final int blockState) {
+        packet.writeShortLE(id).writeShortLE(count).writeByte(0).writeBoolean(stackId != 0);
+        if (stackId != 0) {
+            BedrockTypes.VAR_INT.write(packet, stackId);
+        }
+        BedrockTypes.UNSIGNED_VAR_INT.write(packet, blockState);
+        packet.writeByte(0); // No item user data.
+    }
+
+    private void sendRecipes() throws Exception {
+        final ByteBuf packet = Unpooled.buffer().writeByte(1);
+        BedrockTypes.STRING.write(packet, "sticks");
+        packet.writeByte(2).writeByte(4).writeByte(2); // ZigZag dimensions 1×2, two ingredients.
+        for (int i = 0; i < 2; i++) {
+            packet.writeByte(1);
+            BedrockTypes.STRING.write(packet, "item_tag");
+            BedrockTypes.STRING.write(packet, "minecraft:planks");
+            BedrockTypes.VAR_INT.write(packet, 32767);
+            packet.writeByte(2); // Ingredient count 1.
+        }
+        packet.writeByte(1);
+        writeRecipeItem(packet, BEDROCK_STICK, 4);
+        writeRecipeEnd(packet, true, 77);
+
+        packet.writeByte(1);
+        BedrockTypes.STRING.write(packet, "test_shapeless");
+        packet.writeByte(2);
+        for (String item : List.of("minecraft:emerald", "minecraft:diamond")) {
+            packet.writeByte(1);
+            BedrockTypes.STRING.write(packet, "name");
+            BedrockTypes.STRING.write(packet, item);
+            packet.writeByte(0).writeByte(2);
+        }
+        packet.writeByte(2);
+        writeRecipeItem(packet, BEDROCK_STICK, 1);
+        writeRecipeItem(packet, BEDROCK_BUCKET, 1);
+        writeRecipeEnd(packet, false, 78);
+        packet.writeZero(9).writeBoolean(true); // Other recipe lists and clear flag.
+        this.receive(Direction.CLIENTBOUND, ClientboundBedrockPackets.CRAFTING_DATA, packet);
+    }
+
+    private static void writeRecipeItem(final ByteBuf packet, final int id, final int count) {
+        BedrockTypes.VAR_INT.write(packet, id);
+        packet.writeShortLE(count).writeByte(0).writeByte(0).writeByte(0); // Metadata, block state and user data.
+    }
+
+    private static void writeRecipeEnd(final ByteBuf packet, final boolean shaped, final int networkId) {
+        packet.writeZero(16);
+        BedrockTypes.STRING.write(packet, "crafting_table");
+        packet.writeByte(0); // Priority.
+        if (shaped) {
+            packet.writeBoolean(true); // Symmetrical.
+        }
+        packet.writeBoolean(false); // No unlock requirement.
+        BedrockTypes.UNSIGNED_VAR_INT.write(packet, networkId);
+    }
+
+    private void sendOffers(final int uses) throws Exception {
+        final ByteBuf packet = Unpooled.buffer().writeByte(8).writeByte(ContainerType.TRADE.getValue());
+        BedrockTypes.VAR_INT.write(packet, 3); // Offers.
+        BedrockTypes.VAR_INT.write(packet, 0); // Current tier.
+        BedrockTypes.VAR_LONG.write(packet, 2L);
+        BedrockTypes.VAR_LONG.write(packet, 1L);
+        BedrockTypes.STRING.write(packet, "Librarian");
+        packet.writeBoolean(true).writeBoolean(true);
+        final CompoundTag tag = new CompoundTag();
+        final ListTag<CompoundTag> recipes = new ListTag<>(CompoundTag.class);
+        recipes.add(offer(3, 0, uses, 2, false));
+        recipes.add(offer(4, 0, 0, 1, true));
+        recipes.add(offer(5, 1, 0, 1, false));
+        tag.put("Recipes", recipes);
+        BedrockTypes.NETWORK_TAG.write(packet, tag);
+        this.receive(Direction.CLIENTBOUND, ClientboundBedrockPackets.UPDATE_TRADE, packet);
+    }
+
+    private static CompoundTag offer(final int networkId, final int tier, final int uses, final int diamondCount, final boolean secondCost) {
+        final CompoundTag offer = new CompoundTag();
+        offer.putInt("netId", networkId);
+        offer.putInt("tier", tier);
+        offer.putInt("uses", uses);
+        offer.putInt("maxUses", 1);
+        offer.putInt("buyCountA", 1);
+        offer.put("buyA", itemTag("diamond", diamondCount));
+        if (secondCost) {
+            offer.putInt("buyCountB", 1);
+            offer.put("buyB", itemTag("emerald", 1));
+        }
+        offer.put("sell", itemTag(secondCost ? "stick" : "emerald", 1));
+        return offer;
+    }
+
+    private static CompoundTag itemTag(final String name, final int count) {
+        final CompoundTag item = new CompoundTag();
+        item.putString("Name", "minecraft:" + name);
+        item.putByte("Count", (byte) count);
+        item.putShort("Damage", (short) 0);
+        return item;
     }
 
     private void queuedMove() throws Exception {
@@ -189,20 +531,36 @@ public final class InventoryStackRequestsTest extends UserConnectionImpl impleme
     }
 
     private void open() throws Exception {
-        final ByteBuf packet = Unpooled.buffer().writeByte(5).writeByte(ContainerType.INVENTORY.getValue());
-        BedrockTypes.BLOCK_POSITION.write(packet, new BlockPosition(0, 0, 0));
+        this.open(5, ContainerType.INVENTORY);
+    }
+
+    private void open(final int id, final ContainerType type) throws Exception {
+        final ByteBuf packet = Unpooled.buffer().writeByte(id).writeByte(type.getValue());
+        BedrockTypes.BLOCK_POSITION.write(packet, TARGET);
         BedrockTypes.VAR_LONG.write(packet, 1L);
         this.receive(Direction.CLIENTBOUND, ClientboundBedrockPackets.CONTAINER_OPEN, packet);
     }
 
     private void click(final int slot, final int button, final ContainerInput input, final Map<Integer, HashedStructuredItem> slots, final HashedStructuredItem cursor) throws Exception {
-        final ByteBuf packet = Unpooled.buffer().writeByte(0).writeByte(0).writeShort(slot).writeByte(button).writeByte(input.ordinal()).writeByte(slots.size());
+        this.click(0, slot, button, input, slots, cursor);
+    }
+
+    private void click(final int container, final int slot, final int button, final ContainerInput input, final Map<Integer, HashedStructuredItem> slots, final HashedStructuredItem cursor) throws Exception {
+        final ByteBuf packet = Unpooled.buffer();
+        Types.VAR_INT.write(packet, container);
+        packet.writeByte(0).writeShort(slot).writeByte(button).writeByte(input.ordinal()).writeByte(slots.size());
         for (Map.Entry<Integer, HashedStructuredItem> entry : slots.entrySet()) {
             packet.writeShort(entry.getKey());
             Types.HASHED_ITEM.write(packet, entry.getValue());
         }
         Types.HASHED_ITEM.write(packet, cursor);
         this.receive(Direction.SERVERBOUND, ServerboundPackets26_3.CONTAINER_CLICK, packet);
+    }
+
+    private void closeScreen(final int container) throws Exception {
+        final ByteBuf packet = Unpooled.buffer();
+        Types.VAR_INT.write(packet, container);
+        this.receive(Direction.SERVERBOUND, ServerboundPackets26_3.CONTAINER_CLOSE, packet);
     }
 
     private void accept(final int requestId, final Slot... slots) throws Exception {
@@ -221,7 +579,21 @@ public final class InventoryStackRequestsTest extends UserConnectionImpl impleme
 
     private void receive(final Direction direction, final PacketType type, final ByteBuf packet) throws Exception {
         try {
-            this.protocol.transform(direction, State.PLAY, new PacketWrapperImpl(type, packet, this));
+            final PacketWrapperImpl wrapper = new PacketWrapperImpl(type, packet, this);
+            this.protocol.transform(direction, State.PLAY, wrapper);
+            if (!wrapper.isCancelled()) {
+                final ByteBuf translated = Unpooled.buffer();
+                try {
+                    wrapper.writeToBuffer(translated);
+                    if (direction == Direction.CLIENTBOUND) {
+                        this.captureJava(translated);
+                    } else {
+                        this.sent.addLast(new SentPacket(Types.VAR_INT.readPrimitive(translated), ByteBufUtil.hexDump(translated)));
+                    }
+                } finally {
+                    translated.release();
+                }
+            }
         } catch (final CancelException ignored) {
             // The proxy consumed the original packet.
         } finally {
@@ -233,6 +605,37 @@ public final class InventoryStackRequestsTest extends UserConnectionImpl impleme
         final SentPacket packet = this.sent.pollFirst();
         check(packet != null && packet.id == type.getId(), "Expected " + type + ", got " + packet);
         return packet.body;
+    }
+
+    private void expectRequest(final String expected) {
+        final String request = this.expect(ServerboundBedrockPackets.ITEM_STACK_REQUEST);
+        check(request.equals(expected), "Unexpected Bedrock inventory request: " + request);
+    }
+
+    private ByteBuf expectJava(final ClientboundPackets26_3 type) {
+        final SentPacket packet = this.sentToJava.pollFirst();
+        check(packet != null && packet.id == type.getId(), "Expected Java " + type + ", got " + packet);
+        return Unpooled.wrappedBuffer(ByteBufUtil.decodeHexDump(packet.body));
+    }
+
+    private void expectOpen(final int container, final int type) {
+        final ByteBuf packet = this.expectJava(ClientboundPackets26_3.OPEN_SCREEN);
+        try {
+            check(Types.VAR_INT.read(packet) == container && Types.VAR_INT.read(packet) == type, "Incorrect Java screen ID or type");
+        } finally {
+            packet.release();
+        }
+    }
+
+    private Item[] expectContent(final int container) {
+        final ByteBuf packet = this.expectJava(ClientboundPackets26_3.CONTAINER_SET_CONTENT);
+        try {
+            check(Types.VAR_INT.read(packet) == container, "Incorrect container receiving the contents");
+            Types.VAR_INT.read(packet);
+            return VersionedTypes.V26_3.itemArray.read(packet);
+        } finally {
+            packet.release();
+        }
     }
 
     private void setItem(final int slot, final int identifier, final int amount, final int stackId) {
@@ -266,8 +669,16 @@ public final class InventoryStackRequestsTest extends UserConnectionImpl impleme
 
     @Override
     public void sendRawPacket(final ByteBuf packet) {
+        try {
+            this.captureJava(packet);
+        } finally {
+            packet.release();
+        }
+    }
+
+    private void captureJava(final ByteBuf packet) {
         this.corrections++;
-        packet.release();
+        this.sentToJava.addLast(new SentPacket(Types.VAR_INT.readPrimitive(packet), ByteBufUtil.hexDump(packet)));
     }
 
     @Override
@@ -279,6 +690,10 @@ public final class InventoryStackRequestsTest extends UserConnectionImpl impleme
     }
 
     private record Slot(ContainerEnumName name, int index, int amount, int id) {
+
+        static Slot crafting(final int index, final int amount, final int id) {
+            return new Slot(ContainerEnumName.CraftingInputContainer, index, amount, id);
+        }
 
         static Slot inventory(final int index, final int amount, final int id) {
             return new Slot(ContainerEnumName.InventoryContainer, index, amount, id);

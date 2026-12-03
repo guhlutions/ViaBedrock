@@ -44,9 +44,10 @@ import com.viaversion.viaversion.libs.mcstructs.dialog.input.TextInput;
 import com.viaversion.viaversion.libs.mcstructs.dialog.serializer.DialogSerializer;
 import com.viaversion.viaversion.libs.mcstructs.text.TextComponent;
 import com.viaversion.viaversion.libs.mcstructs.text.components.StringComponent;
-import com.viaversion.viaversion.libs.mcstructs.text.components.TranslationComponent;
 import com.viaversion.viaversion.protocols.v26_2to26_3.packet.ClientboundPackets26_3;
 import com.viaversion.viaversion.protocols.v26_2to26_3.packet.ServerboundPackets26_3;
+import io.netty.buffer.ByteBuf;
+import io.netty.buffer.Unpooled;
 import net.lenni0451.mcstructs_bedrock.forms.Form;
 import net.lenni0451.mcstructs_bedrock.forms.elements.*;
 import net.lenni0451.mcstructs_bedrock.forms.serializer.FormSerializer;
@@ -58,6 +59,10 @@ import net.raphimc.viabedrock.ViaBedrock;
 import net.raphimc.viabedrock.api.chunk.BedrockBlockEntity;
 import net.raphimc.viabedrock.api.model.container.ChestContainer;
 import net.raphimc.viabedrock.api.model.container.Container;
+import net.raphimc.viabedrock.api.model.container.MenuContainer;
+import net.raphimc.viabedrock.api.model.container.MerchantContainer;
+import net.raphimc.viabedrock.api.model.container.StationContainer;
+import net.raphimc.viabedrock.api.model.container.WorkbenchContainer;
 import net.raphimc.viabedrock.api.model.container.player.InventoryContainer;
 import net.raphimc.viabedrock.api.model.entity.Entity;
 import net.raphimc.viabedrock.api.util.PacketFactory;
@@ -69,7 +74,6 @@ import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.*;
 import net.raphimc.viabedrock.protocol.data.enums.java.generated.EquipmentSlot;
 import net.raphimc.viabedrock.protocol.model.BedrockItem;
 import net.raphimc.viabedrock.protocol.model.FullContainerName;
-import net.raphimc.viabedrock.protocol.rewriter.BlockStateRewriter;
 import net.raphimc.viabedrock.protocol.rewriter.ItemRewriter;
 import net.raphimc.viabedrock.protocol.storage.*;
 import net.raphimc.viabedrock.protocol.types.BedrockTypes;
@@ -84,59 +88,108 @@ public final class InventoryPackets {
     private static final String DIALOG_FAKE_BUTTON_TEXT = "This is not actually a button, but has to be one because dialogs don't support adding text only elements. Clicking it has the same effect as closing the dialog.";
 
     public static void register(final BedrockProtocol protocol) {
-        protocol.registerClientbound(ClientboundBedrockPackets.CONTAINER_OPEN, ClientboundPackets26_3.OPEN_SCREEN, wrapper -> {
+        protocol.registerClientbound(ClientboundBedrockPackets.CRAFTING_DATA, null, wrapper -> {
+            wrapper.cancel();
+            final ByteBuf data = Unpooled.wrappedBuffer(wrapper.read(Types.REMAINING_BYTES));
+            try {
+                final InventoryTracker inventory = wrapper.user().get(InventoryTracker.class);
+                inventory.getCraftingRecipes().read(data, wrapper.user().get(ItemRewriter.class));
+                if (inventory.getCurrentContainer() instanceof WorkbenchContainer workbench) {
+                    PacketFactory.sendJavaContainerSetContent(wrapper.user(), workbench);
+                }
+            } catch (IllegalArgumentException | IndexOutOfBoundsException e) {
+                ViaBedrock.getPlatform().getLogger().log(Level.WARNING, "Could not read Bedrock crafting recipes", e);
+            } finally {
+                data.release();
+            }
+        });
+        protocol.registerClientbound(ClientboundBedrockPackets.CONTAINER_OPEN, null, wrapper -> {
+            wrapper.cancel();
             final InventoryTracker inventoryTracker = wrapper.user().get(InventoryTracker.class);
             final byte containerId = wrapper.read(Types.BYTE); // container id
             final byte rawType = wrapper.read(Types.BYTE); // type
             final ContainerType type = ContainerType.getByValue(rawType);
             if (type == null) {
                 ViaBedrock.getPlatform().getLogger().log(Level.WARNING, "Unknown ContainerType: " + rawType);
-                wrapper.cancel();
                 return;
             }
             final BlockPosition position = wrapper.read(BedrockTypes.BLOCK_POSITION); // position
             wrapper.read(BedrockTypes.VAR_LONG); // entity unique id
 
-            if (inventoryTracker.isAnyScreenOpen()) {
+            if (type == ContainerType.TRADE) {
+                return; // UPDATE_TRADE supplies the merchant and its offers.
+            }
+            if (inventoryTracker.getCurrentContainer() != null || inventoryTracker.getCurrentForm() != null) {
                 ViaBedrock.getPlatform().getLogger().log(Level.WARNING, "Server tried to open container while another container is open");
-                PacketFactory.sendBedrockContainerClose(wrapper.user(), (byte) -1, ContainerType.NONE);
-                wrapper.cancel();
+                PacketFactory.sendBedrockContainerClose(wrapper.user(), containerId, ContainerType.NONE);
                 return;
             }
             if (type == ContainerType.INVENTORY) {
                 inventoryTracker.setCurrentContainer(new InventoryContainer(wrapper.user(), containerId, position, inventoryTracker.getInventoryContainer()));
+                return;
+            }
+            if (type == ContainerType.WORKBENCH) {
+                final WorkbenchContainer workbench = new WorkbenchContainer(wrapper.user(), containerId, position);
+                inventoryTracker.setCurrentContainer(workbench);
+                sendOpenScreen(wrapper.user(), workbench);
+                PacketFactory.sendJavaContainerSetContent(wrapper.user(), workbench);
+                return;
+            }
+
+            switch (type) {
+                case CONTAINER -> {
+                    // Bedrock uses the same open packet for both chest sizes.
+                    final BedrockBlockEntity blockEntity = wrapper.user().get(ChunkTracker.class).getBlockEntity(position);
+                    TextComponent title = null;
+                    if (blockEntity != null && blockEntity.tag().get("CustomName") instanceof StringTag customNameTag) {
+                        title = TextUtil.stringToTextComponent(wrapper.user().get(ResourcePackStorage.class).getTexts().translate(customNameTag.getValue()));
+                    }
+                    inventoryTracker.setCurrentContainer(new ChestContainer(wrapper.user(), containerId, title, position, 0));
+                }
+                case NONE, CAULDRON, JUKEBOX, ARMOR, HAND, HUD, DECORATED_POT -> { // Bedrock client can't open these containers
+                }
+                default -> {
+                    ViaBedrock.getPlatform().getLogger().log(Level.WARNING, "Tried to open unimplemented container: " + type);
+                    PacketFactory.sendBedrockContainerClose(wrapper.user(), containerId, ContainerType.NONE);
+                }
+            }
+        });
+        protocol.registerClientbound(ClientboundBedrockPackets.UPDATE_TRADE, ClientboundPackets26_3.MERCHANT_OFFERS, wrapper -> {
+            final byte containerId = wrapper.read(Types.BYTE);
+            final ContainerType type = ContainerType.getByValue(wrapper.read(Types.BYTE));
+            wrapper.read(BedrockTypes.VAR_INT); // Offer slots.
+            final int tradeTier = wrapper.read(BedrockTypes.VAR_INT);
+            final long merchantId = wrapper.read(BedrockTypes.VAR_LONG);
+            wrapper.read(BedrockTypes.VAR_LONG); // Trading player.
+            final String displayName = wrapper.read(BedrockTypes.STRING);
+            final boolean newTradeUi = wrapper.read(Types.BOOLEAN);
+            final boolean demandBasedPrices = wrapper.read(Types.BOOLEAN);
+            if (type != ContainerType.TRADE || !(wrapper.read(BedrockTypes.NETWORK_TAG) instanceof CompoundTag offers)) {
                 wrapper.cancel();
                 return;
             }
 
-            final ChunkTracker chunkTracker = wrapper.user().get(ChunkTracker.class);
-            final BlockStateRewriter blockStateRewriter = wrapper.user().get(BlockStateRewriter.class);
-            final BedrockBlockEntity blockEntity = chunkTracker.getBlockEntity(position);
-            TextComponent title = new TranslationComponent("container." + blockStateRewriter.tag(chunkTracker.getBlockState(position)));
-            if (blockEntity != null && blockEntity.tag().get("CustomName") instanceof StringTag customNameTag) {
-                title = TextUtil.stringToTextComponent(wrapper.user().get(ResourcePackStorage.class).getTexts().translate(customNameTag.getValue()));
+            final InventoryTracker tracker = wrapper.user().get(InventoryTracker.class);
+            final Container current = tracker.getCurrentContainer();
+            final MerchantContainer merchant;
+            if (current instanceof MerchantContainer open && open.containerId() == containerId && open.merchantId() == merchantId) {
+                merchant = open;
+            } else if (current == null && tracker.getCurrentForm() == null
+                && !(tracker.getPendingCloseContainer() instanceof MerchantContainer closing && closing.containerId() == containerId && closing.merchantId() == merchantId)) {
+                final String title = wrapper.user().get(ResourcePackStorage.class).getTexts().translate(displayName);
+                merchant = new MerchantContainer(wrapper.user(), containerId, TextUtil.stringToTextComponent(title), merchantId);
+                tracker.setCurrentContainer(merchant);
+                sendOpenScreen(wrapper.user(), merchant);
+            } else {
+                wrapper.cancel();
+                return;
             }
-
-            final Container container;
-            switch (type) {
-                case CONTAINER -> container = new ChestContainer(wrapper.user(), containerId, title, position, 27);
-                case NONE, CAULDRON, JUKEBOX, ARMOR, HAND, HUD, DECORATED_POT -> { // Bedrock client can't open these containers
-                    wrapper.cancel();
-                    return;
-                }
-                default -> {
-                    // throw new IllegalStateException("Unhandled ContainerType: " + type);
-                    wrapper.cancel();
-                    ViaBedrock.getPlatform().getLogger().log(Level.WARNING, "Tried to open unimplemented container: " + type);
-                    PacketFactory.sendBedrockContainerClose(wrapper.user(), containerId, ContainerType.NONE);
-                    return;
-                }
-            }
-            inventoryTracker.setCurrentContainer(container);
-
-            wrapper.write(Types.VAR_INT, (int) containerId); // container id
-            wrapper.write(Types.VAR_INT, BedrockProtocol.MAPPINGS.getBedrockToJavaContainers().get(type)); // type
-            wrapper.write(Types.TAG, TextUtil.textComponentToNbt(title)); // title
+            merchant.updateOffers(offers, tradeTier, newTradeUi && demandBasedPrices);
+            merchant.writeOffers(wrapper);
+            // Deliver the offers before the contents. Java calculates its own trade preview from these offers.
+            wrapper.send(BedrockProtocol.class);
+            wrapper.cancel();
+            PacketFactory.sendJavaContainerSetContent(wrapper.user(), merchant);
         });
         protocol.registerClientbound(ClientboundBedrockPackets.CONTAINER_CLOSE, ClientboundPackets26_3.CONTAINER_CLOSE, wrapper -> {
             final byte containerId = wrapper.read(Types.BYTE); // container id
@@ -149,14 +202,14 @@ public final class InventoryPackets {
                 return;
             }
 
-            if (serverInitiated && containerType != container.type()) {
+            if (serverInitiated && containerType != ContainerType.NONE && containerType != container.type()) {
                 ViaBedrock.getPlatform().getLogger().log(Level.WARNING, "Server tried to close container, but container type was not correct");
                 wrapper.cancel();
                 return;
             }
             inventoryTracker.setCurrentContainerClosed(serverInitiated);
-            if (serverInitiated) {
-                wrapper.write(Types.VAR_INT, (int) container.javaContainerId()); // container id
+            if (serverInitiated && (!(container instanceof MenuContainer menu) || menu.isReady())) {
+                wrapper.write(Types.VAR_INT, Byte.toUnsignedInt(container.javaContainerId())); // container id
             } else {
                 wrapper.cancel(); // The Java screen is already closed.
             }
@@ -170,8 +223,15 @@ public final class InventoryPackets {
 
             final InventoryTracker inventoryTracker = wrapper.user().get(InventoryTracker.class);
             final Container container = inventoryTracker.getContainerClientbound((byte) containerId, containerName, storageItem);
+            final boolean openingChest = container instanceof ChestContainer chest && !chest.isReady();
             if (container != null && container.setItems(items)) {
+                if (openingChest && container instanceof ChestContainer chest && chest.isReady()) {
+                    sendOpenScreen(wrapper.user(), chest);
+                }
                 PacketFactory.writeJavaContainerSetContent(wrapper, container);
+                if (container == inventoryTracker.getHudContainer() && inventoryTracker.getCurrentContainer() instanceof StationContainer station) {
+                    PacketFactory.sendJavaContainerSetContent(wrapper.user(), station);
+                }
             } else {
                 wrapper.cancel();
             }
@@ -186,11 +246,15 @@ public final class InventoryPackets {
 
             final InventoryTracker inventoryTracker = wrapper.user().get(InventoryTracker.class);
             final Container container = inventoryTracker.getContainerClientbound((byte) containerId, containerName, storageItem);
-            if (container != null && container.setItem(slot, item)) {
+            if (container == inventoryTracker.getHudContainer() && inventoryTracker.getCurrentContainer() instanceof StationContainer station && station.hasHudSlot(slot)) {
+                container.setItem(slot, item);
+                PacketFactory.sendJavaContainerSetContent(wrapper.user(), station);
+                wrapper.cancel();
+            } else if (container != null && (!(container instanceof MenuContainer menu) || menu.isReady()) && container.setItem(slot, item)) {
                 if (container.type() == ContainerType.HUD && slot == 0) { // cursor item
                     wrapper.setPacketType(ClientboundPackets26_3.SET_CURSOR_ITEM);
                 } else {
-                    wrapper.write(Types.VAR_INT, (int) container.javaContainerId()); // container id
+                    wrapper.write(Types.VAR_INT, Byte.toUnsignedInt(container.javaContainerId())); // container id
                     wrapper.write(Types.VAR_INT, 0); // revision
                     wrapper.write(Types.SHORT, (short) container.javaSlot(slot)); // slot
                 }
@@ -402,6 +466,10 @@ public final class InventoryPackets {
         protocol.registerServerbound(ServerboundPackets26_3.CONTAINER_CLICK, null, wrapper -> {
             wrapper.user().get(InventoryTracker.class).getStackRequests().handleClick(wrapper);
         });
+        protocol.registerServerbound(ServerboundPackets26_3.SELECT_TRADE, null, wrapper -> {
+            wrapper.cancel();
+            wrapper.user().get(InventoryTracker.class).getStackRequests().selectTrade(wrapper.read(Types.VAR_INT));
+        });
         protocol.registerServerbound(ServerboundPackets26_3.SET_CREATIVE_MODE_SLOT, null, wrapper -> {
             wrapper.cancel();
             wrapper.read(Types.SHORT); // slot
@@ -499,6 +567,14 @@ public final class InventoryPackets {
             wrapper.write(Types.UNSIGNED_BYTE, (short) 9); // number of empty hotbar slots (vanilla client always sends 9)
             wrapper.write(Types.BOOLEAN, includeData); // include data
         });
+    }
+
+    private static void sendOpenScreen(final UserConnection user, final MenuContainer menu) {
+        final PacketWrapper openScreen = PacketWrapper.create(ClientboundPackets26_3.OPEN_SCREEN, user);
+        openScreen.write(Types.VAR_INT, Byte.toUnsignedInt(menu.javaContainerId()));
+        openScreen.write(Types.VAR_INT, menu.javaMenuType());
+        openScreen.write(Types.TAG, TextUtil.textComponentToNbt(menu.title()));
+        openScreen.send(BedrockProtocol.class);
     }
 
     private static void addTextToDialog(final UserConnection userConnection, final Dialog dialog, final String text) {

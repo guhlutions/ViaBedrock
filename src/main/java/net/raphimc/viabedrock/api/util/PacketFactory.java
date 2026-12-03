@@ -151,7 +151,7 @@ public final class PacketFactory {
     }
 
     public static void writeJavaContainerSetContent(final PacketWrapper wrapper, final Container container) {
-        wrapper.write(Types.VAR_INT, (int) container.javaContainerId()); // container id
+        wrapper.write(Types.VAR_INT, Byte.toUnsignedInt(container.javaContainerId())); // container id
         wrapper.write(Types.VAR_INT, 0); // revision
         wrapper.write(VersionedTypes.V26_3.itemArray, container.getJavaItems()); // items
         wrapper.write(VersionedTypes.V26_3.item, wrapper.user().get(InventoryTracker.class).getHudContainer().getJavaItem(0)); // cursor item

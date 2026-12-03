@@ -18,10 +18,14 @@
 package net.raphimc.viabedrock.protocol.types.item;
 
 import com.viaversion.nbt.tag.CompoundTag;
+import com.viaversion.viaversion.api.protocol.packet.PacketWrapper;
 import com.viaversion.viaversion.api.type.Type;
+import com.viaversion.viaversion.api.type.Types;
 import com.viaversion.viaversion.libs.fastutil.ints.Int2ObjectMap;
 import com.viaversion.viaversion.libs.fastutil.ints.IntSortedSet;
 import io.netty.buffer.ByteBuf;
+import io.netty.buffer.ByteBufUtil;
+import io.netty.buffer.Unpooled;
 import net.raphimc.viabedrock.protocol.model.BedrockItem;
 import net.raphimc.viabedrock.protocol.types.BedrockTypes;
 
@@ -45,7 +49,15 @@ public class BedrockItemType extends Type<BedrockItem> {
         if (id == 0 || id == -1) {
             return BedrockItem.empty();
         }
+        return this.readStack(buffer, id);
+    }
 
+    public BedrockItem readRecipeResult(final ByteBuf buffer) {
+        // The crafting-data format includes the stack fields even for an empty result.
+        return this.readStack(buffer, BedrockTypes.VAR_INT.read(buffer));
+    }
+
+    private BedrockItem readStack(final ByteBuf buffer, final int id) {
         final BedrockItem item = new BedrockItem(id);
         item.setAmount(buffer.readUnsignedShortLE());
         item.setData(BedrockTypes.UNSIGNED_VAR_INT.read(buffer));
@@ -88,6 +100,22 @@ public class BedrockItemType extends Type<BedrockItem> {
         return item;
     }
 
+    public static void writeStackRequestResult(final PacketWrapper wrapper, final String identifier, final BedrockItem item) {
+        wrapper.write(BedrockTypes.UNSIGNED_VAR_INT, 1); // Named item descriptor variant.
+        wrapper.write(Types.UNSIGNED_BYTE, (short) 1);
+        wrapper.write(BedrockTypes.STRING, identifier);
+        wrapper.write(BedrockTypes.VAR_INT, (int) item.data());
+        wrapper.write(BedrockTypes.SHORT_LE, (short) item.amount());
+        wrapper.write(BedrockTypes.UNSIGNED_VAR_INT, item.blockRuntimeId());
+        final ByteBuf data = Unpooled.buffer();
+        try {
+            writeUserData(data, item, identifier.equals("minecraft:shield"));
+            wrapper.write(BedrockTypes.BYTE_ARRAY, ByteBufUtil.getBytes(data));
+        } finally {
+            data.release();
+        }
+    }
+
     @Override
     public void write(final ByteBuf buffer, final BedrockItem value) {
         if (value.isEmpty()) {
@@ -109,6 +137,16 @@ public class BedrockItemType extends Type<BedrockItem> {
         BedrockTypes.VAR_INT.write(buffer, value.blockRuntimeId());
 
         final ByteBuf userData = buffer.alloc().buffer();
+        try {
+            writeUserData(userData, value, value.identifier() == this.blockingId);
+            BedrockTypes.UNSIGNED_VAR_INT.write(buffer, userData.readableBytes());
+            buffer.writeBytes(userData);
+        } finally {
+            userData.release();
+        }
+    }
+
+    private static void writeUserData(final ByteBuf userData, final BedrockItem value, final boolean shield) {
         if (value.tag() != null) {
             userData.writeShortLE(-1);
             userData.writeByte(1);
@@ -118,13 +156,9 @@ public class BedrockItemType extends Type<BedrockItem> {
         }
         BedrockTypes.UTF8_STRING_ARRAY.write(userData, value.canPlace());
         BedrockTypes.UTF8_STRING_ARRAY.write(userData, value.canBreak());
-        if (value.identifier() == this.blockingId) {
+        if (shield) {
             userData.writeLongLE(value.blockingTicks());
         }
-
-        BedrockTypes.UNSIGNED_VAR_INT.write(buffer, userData.readableBytes());
-        buffer.writeBytes(userData);
-        userData.release();
     }
 
 }

@@ -24,7 +24,9 @@ import com.viaversion.viaversion.api.type.Types;
 import com.viaversion.viaversion.libs.fastutil.ints.IntObjectPair;
 import net.lenni0451.mcstructs_bedrock.forms.Form;
 import net.raphimc.viabedrock.ViaBedrock;
+import net.raphimc.viabedrock.api.model.BlockState;
 import net.raphimc.viabedrock.api.model.container.Container;
+import net.raphimc.viabedrock.api.model.container.MenuContainer;
 import net.raphimc.viabedrock.api.model.container.dynamic.BundleContainer;
 import net.raphimc.viabedrock.api.model.container.player.ArmorContainer;
 import net.raphimc.viabedrock.api.model.container.player.HudContainer;
@@ -57,6 +59,7 @@ public class InventoryTracker extends StoredObject {
     private final HudContainer hudContainer = new HudContainer(this.user());
     private final Map<FullContainerName, BundleContainer> dynamicContainerRegistry = new HashMap<>();
     private final InventoryStackRequests stackRequests = new InventoryStackRequests(this.user(), this);
+    private final CraftingRecipes craftingRecipes = new CraftingRecipes();
 
     private Container currentContainer = null;
     private Container pendingCloseContainer = null;
@@ -79,7 +82,7 @@ public class InventoryTracker extends StoredObject {
         if (containerId == this.hudContainer.containerId()) {
             return this.hudContainer;
         }
-        if (containerId == ContainerID.CONTAINER_ID_REGISTRY.getValue() && containerName.name() == ContainerEnumName.DynamicContainer) {
+        if (containerId == ContainerID.CONTAINER_ID_REGISTRY.getValue() && containerName != null && containerName.name() == ContainerEnumName.DynamicContainer && storageItem != null) {
             final String itemTag = BedrockProtocol.MAPPINGS.getBedrockCustomItemTags().get(this.user().get(ItemRewriter.class).getItems().inverse().get(storageItem.identifier()));
             if (!storageItem.isEmpty() && CustomItemTags.BUNDLE.equals(itemTag)) {
                 return this.dynamicContainerRegistry.computeIfAbsent(containerName, cn -> new BundleContainer(this.user(), cn));
@@ -122,10 +125,11 @@ public class InventoryTracker extends StoredObject {
     public void setCurrentContainerClosed(final boolean serverInitiated) {
         if (serverInitiated) {
             PacketFactory.sendBedrockContainerClose(this.user(), this.currentContainer.containerId(), ContainerType.NONE);
+            this.stackRequests.containerClosed(this.currentContainer);
+            this.currentContainer = null;
+        } else {
+            this.pendingCloseContainer = null;
         }
-        this.stackRequests.containerClosed(serverInitiated ? this.currentContainer : this.pendingCloseContainer);
-        this.currentContainer = null;
-        this.pendingCloseContainer = null;
     }
 
     public void closeCurrentForm() {
@@ -151,7 +155,9 @@ public class InventoryTracker extends StoredObject {
             final ChunkTracker chunkTracker = this.user().get(ChunkTracker.class);
             final BlockStateRewriter blockStateRewriter = this.user().get(BlockStateRewriter.class);
             final int blockState = chunkTracker.getBlockState(this.currentContainer.position());
-            final String tag = blockStateRewriter.tag(blockState);
+            final BlockState state = blockStateRewriter.blockState(blockState);
+            final String blockTag = blockStateRewriter.tag(blockState);
+            final String tag = blockTag != null || state == null ? blockTag : state.namespacedIdentifier();
             if (!this.currentContainer.isValidBlockTag(tag)) {
                 ViaBedrock.getPlatform().getLogger().log(Level.INFO, "Closing " + this.currentContainer.type() + " because block state is not valid for container type: " + blockState);
                 this.forceCloseCurrentContainer();
@@ -196,14 +202,20 @@ public class InventoryTracker extends StoredObject {
         return this.stackRequests;
     }
 
+    public CraftingRecipes getCraftingRecipes() {
+        return this.craftingRecipes;
+    }
+
     public Container getCurrentContainer() {
         return this.currentContainer;
     }
 
     public void setCurrentContainer(final Container container) {
-        if (this.isContainerOpen()) {
+        if (this.currentContainer != null) {
             throw new IllegalStateException("There is already another container open");
         }
+        // A new server window supersedes a close that Java already completed.
+        this.pendingCloseContainer = null;
         this.currentContainer = container;
         this.stackRequests.containerOpened(container);
     }
@@ -222,7 +234,9 @@ public class InventoryTracker extends StoredObject {
 
     private void forceCloseCurrentContainer() {
         this.markPendingClose(this.currentContainer);
-        PacketFactory.sendJavaContainerClose(this.user(), this.pendingCloseContainer.javaContainerId());
+        if (!(this.pendingCloseContainer instanceof MenuContainer menu) || menu.isReady()) {
+            PacketFactory.sendJavaContainerClose(this.user(), Byte.toUnsignedInt(this.pendingCloseContainer.javaContainerId()));
+        }
         PacketFactory.sendBedrockContainerClose(this.user(), this.pendingCloseContainer.containerId(), ContainerType.NONE);
     }
 

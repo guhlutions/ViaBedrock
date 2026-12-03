@@ -94,6 +94,7 @@ public final class InventoryPackets {
             try {
                 final InventoryTracker inventory = wrapper.user().get(InventoryTracker.class);
                 inventory.getCraftingRecipes().read(data, wrapper.user().get(ItemRewriter.class));
+                inventory.getRecipeBook().synchronize(false);
                 final Container current = inventory.getCurrentContainer();
                 if (current instanceof WorkbenchContainer || current instanceof InventoryContainer) {
                     PacketFactory.sendJavaContainerSetContent(wrapper.user(), current);
@@ -102,6 +103,13 @@ public final class InventoryPackets {
                 ViaBedrock.getPlatform().getLogger().log(Level.WARNING, "Could not read Bedrock crafting recipes", e);
             } finally {
                 data.release();
+            }
+        });
+        protocol.registerClientbound(ClientboundBedrockPackets.UNLOCKED_RECIPES, null, wrapper -> {
+            wrapper.cancel();
+            final UnlockedRecipesPacketPayload_PacketType type = UnlockedRecipesPacketPayload_PacketType.getByValue(wrapper.read(BedrockTypes.INT_LE));
+            if (type != null) {
+                wrapper.user().get(InventoryTracker.class).getRecipeBook().update(type, wrapper.read(BedrockTypes.STRING_ARRAY));
             }
         });
         protocol.registerClientbound(ClientboundBedrockPackets.CONTAINER_OPEN, null, wrapper -> {
@@ -467,6 +475,13 @@ public final class InventoryPackets {
 
         protocol.registerServerbound(ServerboundPackets26_3.CONTAINER_CLICK, null, wrapper -> {
             wrapper.user().get(InventoryTracker.class).getStackRequests().handleClick(wrapper);
+        });
+        protocol.registerServerbound(ServerboundPackets26_3.PLACE_RECIPE, null, wrapper -> {
+            wrapper.cancel();
+            final int containerId = wrapper.read(Types.VAR_INT);
+            final int recipeId = wrapper.read(Types.VAR_INT);
+            final boolean useMaxItems = wrapper.read(Types.BOOLEAN);
+            wrapper.user().get(InventoryTracker.class).getStackRequests().placeRecipe(containerId, recipeId, useMaxItems);
         });
         protocol.registerServerbound(ServerboundPackets26_3.SELECT_TRADE, null, wrapper -> {
             wrapper.cancel();

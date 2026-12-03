@@ -25,6 +25,7 @@ import net.raphimc.viabedrock.api.model.container.Container;
 import net.raphimc.viabedrock.api.model.container.InventoryStation;
 import net.raphimc.viabedrock.api.model.container.MenuContainer;
 import net.raphimc.viabedrock.api.model.container.MerchantContainer;
+import net.raphimc.viabedrock.api.model.container.WorkbenchContainer;
 import net.raphimc.viabedrock.api.model.container.player.InventoryContainer;
 import net.raphimc.viabedrock.api.util.PacketFactory;
 import net.raphimc.viabedrock.protocol.BedrockProtocol;
@@ -80,7 +81,43 @@ public final class InventoryStackRequests {
     public void handleClick(final PacketWrapper wrapper) {
         wrapper.cancel();
         final InventoryClick click = InventoryClick.read(wrapper);
-        if (click == null || this.closingContainer != null || this.closeAfterOpen || this.inventory.getPendingCloseContainer() != null) {
+        if (click == null) {
+            this.syncJavaInventory();
+            return;
+        }
+        this.queuePlayerAction(new MenuAction(click.containerId(), (screen, plan) -> click.plan(this.inventory, screen, this.user.get(ItemRewriter.class), plan)));
+    }
+
+    public void placeRecipe(final int containerId, final int recipeId, final boolean useMaxItems) {
+        final CraftingRecipeBook book = this.inventory.getRecipeBook();
+        if (book.display(recipeId) == null) {
+            return;
+        }
+        this.queuePlayerAction(new MenuAction(containerId, (screen, plan) -> {
+            final CraftingRecipeBook.Display display = book.display(recipeId);
+            if (display == null || !(screen instanceof InventoryStation station)) {
+                return true;
+            }
+            final int gridWidth = screen instanceof InventoryContainer ? 2 : screen instanceof WorkbenchContainer ? 3 : 0;
+            if (!display.recipe().fits(gridWidth)) {
+                return true;
+            }
+            final InventoryClick.Plan placement = new InventoryClick.Plan(plan.requestId);
+            if (CraftingPlacement.place(this.inventory, this.user.get(ItemRewriter.class), station, gridWidth, display.recipe(), useMaxItems, placement)) {
+                plan.actions.addAll(placement.actions);
+                plan.changes.putAll(placement.changes);
+            } else if (placement.missingStackId) {
+                plan.missingStackId = true;
+                return false;
+            } else {
+                book.showGhost(containerId, display);
+            }
+            return true;
+        }));
+    }
+
+    private void queuePlayerAction(final MenuAction click) {
+        if (this.closingContainer != null || this.closeAfterOpen || this.inventory.getPendingCloseContainer() != null) {
             this.syncJavaInventory();
             return;
         }
@@ -97,7 +134,7 @@ public final class InventoryStackRequests {
             return;
         }
 
-        this.clicks.addLast(new MenuAction(click.containerId(), (screen, plan) -> click.plan(this.inventory, screen, this.user.get(ItemRewriter.class), plan)));
+        this.clicks.addLast(click);
         if (current == null && this.openDeadline == 0) {
             this.openDeadline = System.nanoTime() + TIMEOUT;
             final PacketWrapper interact = PacketWrapper.create(ServerboundBedrockPackets.INTERACT, this.user);

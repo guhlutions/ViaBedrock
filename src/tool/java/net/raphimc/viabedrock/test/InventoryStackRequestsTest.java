@@ -67,12 +67,14 @@ import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.InventorySou
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.ItemStackNetResult;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.ItemVersion;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.SharedTypes_Legacy_ArmorSlot;
+import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.UnlockedRecipesPacketPayload_PacketType;
 import net.raphimc.viabedrock.protocol.data.enums.java.generated.ContainerInput;
 import net.raphimc.viabedrock.protocol.data.enums.java.generated.EquipmentSlot;
 import net.raphimc.viabedrock.protocol.model.BedrockItem;
 import net.raphimc.viabedrock.protocol.model.BlockProperties;
 import net.raphimc.viabedrock.protocol.model.CommandData;
 import net.raphimc.viabedrock.protocol.model.FullContainerName;
+import net.raphimc.viabedrock.protocol.model.GameRule;
 import net.raphimc.viabedrock.protocol.model.ItemEntry;
 import net.raphimc.viabedrock.protocol.model.PlayerAbilities;
 import net.raphimc.viabedrock.protocol.model.Position3f;
@@ -82,6 +84,7 @@ import net.raphimc.viabedrock.protocol.rewriter.ItemRewriter;
 import net.raphimc.viabedrock.protocol.storage.ChunkTracker;
 import net.raphimc.viabedrock.protocol.storage.CommandsStorage;
 import net.raphimc.viabedrock.protocol.storage.EntityTracker;
+import net.raphimc.viabedrock.protocol.storage.GameRulesStorage;
 import net.raphimc.viabedrock.protocol.storage.GameSessionStorage;
 import net.raphimc.viabedrock.protocol.storage.InventoryTracker;
 import net.raphimc.viabedrock.protocol.storage.PlayerListStorage;
@@ -105,6 +108,7 @@ public final class InventoryStackRequestsTest extends UserConnectionImpl impleme
     private static final int BEDROCK_WOLF_ARMOR = 302;
     private static final int BEDROCK_DIAMOND_HELMET = 303;
     private static final int BEDROCK_PLANKS = -900;
+    private static final int BEDROCK_SPRUCE_PLANKS = -901;
     private static final int BEDROCK_CRAFTING_TABLE = 58;
     private static final int BEDROCK_STICK = 280;
     private static final int BEDROCK_WOODEN_PICKAXE = 270;
@@ -156,12 +160,18 @@ public final class InventoryStackRequestsTest extends UserConnectionImpl impleme
                 test.workbenchCrafting();
             }
             try (InventoryStackRequestsTest test = new InventoryStackRequestsTest(protocol)) {
+                test.inventoryRecipeBook();
+            }
+            try (InventoryStackRequestsTest test = new InventoryStackRequestsTest(protocol)) {
+                test.workbenchRecipeBook();
+            }
+            try (InventoryStackRequestsTest test = new InventoryStackRequestsTest(protocol)) {
                 test.workbench();
             }
             try (InventoryStackRequestsTest test = new InventoryStackRequestsTest(protocol)) {
                 test.merchant();
             }
-            System.out.println("Armor, falling block, login, inventory request, chest, 2x2 crafting, workbench and merchant tests passed");
+            System.out.println("Armor, falling block, login, inventory request, chest, crafting, recipe book, workbench and merchant tests passed");
         } finally {
             ToolPlatform.shutdown();
         }
@@ -207,6 +217,7 @@ public final class InventoryStackRequestsTest extends UserConnectionImpl impleme
     private static ItemEntry[] menuItems() {
         return new ItemEntry[]{
             itemEntry("diamond", BEDROCK_DIAMOND), itemEntry("emerald", BEDROCK_EMERALD), itemEntry("oak_planks", BEDROCK_PLANKS),
+            itemEntry("spruce_planks", BEDROCK_SPRUCE_PLANKS),
             itemEntry("stick", BEDROCK_STICK), itemEntry("bucket", BEDROCK_BUCKET), itemEntry("crafting_table", BEDROCK_CRAFTING_TABLE),
             itemEntry("wooden_pickaxe", BEDROCK_WOODEN_PICKAXE)
         };
@@ -371,6 +382,7 @@ public final class InventoryStackRequestsTest extends UserConnectionImpl impleme
         writeSlotItem(transaction, BEDROCK_DIAMOND, 2, 61, 0);
         writeSlotItem(transaction, BEDROCK_DIAMOND, 3, 62, 0);
         this.receive(Direction.CLIENTBOUND, ClientboundBedrockPackets.INVENTORY_TRANSACTION, transaction);
+        this.unlockRecipes(UnlockedRecipesPacketPayload_PacketType.InitiallyUnlockedRecipes, "sticks");
         this.sendRecipes();
         check(this.sentToJava.isEmpty() && playerList.containsPlayer(listEntry), "Play packets were processed during configuration");
         check(this.inventory.getInventoryContainer().getItem(9).isEmpty(), "Inventory changed before START_GAME");
@@ -389,6 +401,7 @@ public final class InventoryStackRequestsTest extends UserConnectionImpl impleme
         this.receive(Direction.CLIENTBOUND, ClientboundBedrockPackets.ITEM_REGISTRY, registry);
         this.expectInventorySlot(9, 2);
         check(this.expectContent(0)[9].amount() == 3, "The early inventory transaction was discarded");
+        this.expectRecipeBook(0, 77);
         this.expectInventorySlot(9, 4);
         check(this.inventory.getInventoryContainer().getItem(9).netId() == 63, "The inventory did not retain the last server stack ID");
         final BedrockItem[] ingredients = BedrockItem.emptyArray(9);
@@ -768,6 +781,129 @@ public final class InventoryStackRequestsTest extends UserConnectionImpl impleme
         }
         BedrockTypes.UNSIGNED_VAR_INT.write(packet, blockState);
         packet.writeByte(0); // No item user data.
+    }
+
+    private void inventoryRecipeBook() throws Exception {
+        this.prepareMenus("minecraft:crafting_table");
+        this.put(new GameRulesStorage(this, new GameRule[0]));
+        this.sendRecipes();
+        check(this.sentToJava.isEmpty(), "Locked recipes appeared in the book");
+        this.unlockRecipes(UnlockedRecipesPacketPayload_PacketType.NewlyUnlockedRecipes, "minecraft:sticks");
+        this.expectRecipeBook(3, 77);
+        this.unlockRecipes(UnlockedRecipesPacketPayload_PacketType.NewlyUnlockedRecipes, "sticks");
+        check(this.sentToJava.isEmpty(), "A duplicate unlock added the recipe again");
+        this.unlockRecipes(UnlockedRecipesPacketPayload_PacketType.RemoveUnlockedRecipes, "sticks");
+        final ByteBuf removal = this.expectJava(ClientboundPackets26_3.RECIPE_BOOK_REMOVE);
+        try {
+            check(Types.VAR_INT.read(removal) == 1 && Types.VAR_INT.read(removal) == 77 && !removal.isReadable(), "The locked recipe stayed in the book");
+        } finally {
+            removal.release();
+        }
+
+        this.recipeUnlocking(false);
+        this.expectRecipeBook(0, 77, 78, 79, 80);
+        this.setItem(14, BEDROCK_PLANKS, 8, 21);
+        this.placeRecipe(0, 79, false);
+        this.expect(ServerboundBedrockPackets.INTERACT);
+        this.open();
+        check(this.expect(ServerboundBedrockPackets.ITEM_STACK_REQUEST).startsWith("010104010101"), "The recipe did not place four inputs");
+        this.accept(-1, Slot.inventory(14, 4, 22), Slot.crafting(28, 1, 23), Slot.crafting(29, 1, 24), Slot.crafting(30, 1, 25), Slot.crafting(31, 1, 26));
+        final Item[] contents = this.expectContent(0);
+        check(contents[0].identifier() == hashed("minecraft:crafting_table", 1).identifier() && contents[14].amount() == 4,
+            "The recipe book did not fill the 2x2 grid with the expected items");
+        this.placeRecipe(0, 80, false);
+        check(this.sent.isEmpty() && this.sentToJava.isEmpty(), "A 3x3 recipe was placed in the inventory");
+    }
+
+    private void workbenchRecipeBook() throws Exception {
+        this.prepareMenus("minecraft:crafting_table");
+        this.put(new GameRulesStorage(this, new GameRule[0]));
+        this.recipeUnlocking(false);
+        this.sendRecipes();
+        this.expectRecipeBook(0, 77, 78, 79, 80);
+        this.open(7, ContainerType.WORKBENCH);
+        this.expectOpen(7, BedrockProtocol.MAPPINGS.getBedrockToJavaContainers().get(ContainerType.WORKBENCH));
+        this.expectContent(7);
+        this.placeRecipe(7, 80, false);
+        this.expectJava(ClientboundPackets26_3.PLACE_GHOST_RECIPE).release();
+        check(this.sent.isEmpty() && this.sentToJava.isEmpty(), "The recipe without ingredients moved items");
+
+        this.setItem(14, BEDROCK_PLANKS, 7, 21);
+        this.setItem(15, BEDROCK_STICK, 5, 22);
+        this.placeRecipe(7, 80, true);
+        check(this.expect(ServerboundBedrockPackets.ITEM_STACK_REQUEST).startsWith("010105010102"), "Shift-click did not place two sets of inputs");
+        this.accept(-1, Slot.inventory(14, 1, 23), Slot.inventory(15, 1, 24), Slot.crafting(32, 2, 25), Slot.crafting(33, 2, 26),
+            Slot.crafting(34, 2, 27), Slot.crafting(36, 2, 28), Slot.crafting(39, 2, 29));
+        this.expectContent(0);
+        final Item[] contents = this.expectContent(7);
+        check(contents[0].identifier() == hashed("minecraft:wooden_pickaxe", 1).identifier() && contents[8].amount() == 2,
+            "The recipe book did not fill the 3x3 grid with the expected items");
+    }
+
+    private void unlockRecipes(final UnlockedRecipesPacketPayload_PacketType type, final String... identifiers) throws Exception {
+        final ByteBuf packet = Unpooled.buffer().writeIntLE(type.getValue());
+        BedrockTypes.STRING_ARRAY.write(packet, identifiers);
+        this.receive(Direction.CLIENTBOUND, ClientboundBedrockPackets.UNLOCKED_RECIPES, packet);
+    }
+
+    private void recipeUnlocking(final boolean enabled) throws Exception {
+        final ByteBuf packet = Unpooled.buffer();
+        BedrockTypes.GAME_RULE_ARRAY.write(packet, new GameRule[]{new GameRule("recipesUnlock", true, enabled)});
+        this.receive(Direction.CLIENTBOUND, ClientboundBedrockPackets.GAME_RULES_CHANGED, packet);
+    }
+
+    private void placeRecipe(final int containerId, final int recipeId, final boolean useMaxItems) throws Exception {
+        final ByteBuf packet = Unpooled.buffer();
+        Types.VAR_INT.write(packet, containerId);
+        Types.VAR_INT.write(packet, recipeId);
+        packet.writeBoolean(useMaxItems);
+        this.receive(Direction.SERVERBOUND, ServerboundPackets26_3.PLACE_RECIPE, packet);
+    }
+
+    private void expectRecipeBook(final int flags, final int... ids) {
+        final ByteBuf packet = this.expectJava(ClientboundPackets26_3.RECIPE_BOOK_ADD);
+        try {
+            check(Types.VAR_INT.read(packet) == ids.length, "Unexpected number of recipe book entries");
+            for (int id : ids) {
+                check(Types.VAR_INT.read(packet) == id, "Recipe display ID does not match the Bedrock recipe");
+                final int displayType = Types.VAR_INT.read(packet);
+                if (displayType == 1) {
+                    final int width = Types.VAR_INT.read(packet);
+                    final int height = Types.VAR_INT.read(packet);
+                    check(width == (id == 77 ? 1 : id == 79 ? 2 : 3) && height == (id == 80 ? 3 : 2), "Recipe dimensions changed");
+                } else {
+                    check(displayType == 0 && id == 78, "Unexpected shapeless recipe");
+                }
+                final int slots = Types.VAR_INT.read(packet);
+                int occupied = 0;
+                for (int i = 0; i < slots; i++) {
+                    final int slot = Types.VAR_INT.read(packet);
+                    if (slot == 10) {
+                        check(Types.VAR_INT.read(packet) == 2, "The planks tag did not expose both variants");
+                        for (int alternative = 0; alternative < 2; alternative++) {
+                            check(Types.VAR_INT.read(packet) == 4 && Types.VAR_INT.read(packet) > 0, "Incorrect planks variant");
+                        }
+                    } else if (slot != 0) {
+                        check(slot == 4 && Types.VAR_INT.read(packet) > 0, "Incorrect recipe ingredient display");
+                    }
+                    if (slot != 0) {
+                        occupied++;
+                    }
+                }
+                check(Types.VAR_INT.read(packet) == 5 && !VersionedTypes.V26_3.itemTemplate().read(packet).isEmpty(), "Missing recipe result item");
+                check(Types.VAR_INT.read(packet) == 4 && Types.VAR_INT.read(packet) == hashed("minecraft:crafting_table", 1).identifier(), "Incorrect crafting station");
+                check(Types.OPTIONAL_VAR_INT.read(packet) == null && Types.VAR_INT.read(packet) == 3 && packet.readBoolean(), "Invalid crafting category or requirements");
+                final int requirements = Types.VAR_INT.read(packet);
+                check(requirements == occupied, "Crafting requirements did not match occupied slots");
+                for (int i = 0; i < requirements; i++) {
+                    check(Types.HOLDER_SET.read(packet).ids().length > 0, "Missing crafting requirement");
+                }
+                check(packet.readUnsignedByte() == flags, "Unexpected recipe notification flags");
+            }
+            check(!packet.readBoolean() && !packet.isReadable(), "The recipe book update replaced the existing book or had extra fields");
+        } finally {
+            packet.release();
+        }
     }
 
     private void sendRecipes() throws Exception {

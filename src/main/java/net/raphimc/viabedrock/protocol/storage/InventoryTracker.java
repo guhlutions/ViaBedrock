@@ -61,6 +61,7 @@ public class InventoryTracker extends StoredObject {
     private final Map<FullContainerName, BundleContainer> dynamicContainerRegistry = new HashMap<>();
     private final InventoryStackRequests stackRequests = new InventoryStackRequests(this.user(), this);
     private final CraftingRecipes craftingRecipes = new CraftingRecipes();
+    private final CraftingRecipeBook recipeBook = new CraftingRecipeBook(this.user(), this.craftingRecipes);
 
     private Container currentContainer = null;
     private Container pendingCloseContainer = null;
@@ -212,6 +213,10 @@ public class InventoryTracker extends StoredObject {
 
     public CraftingRecipes getCraftingRecipes() {
         return this.craftingRecipes;
+    }
+
+    public CraftingRecipeBook getRecipeBook() {
+        return this.recipeBook;
     }
 
     public Container getCurrentContainer() {

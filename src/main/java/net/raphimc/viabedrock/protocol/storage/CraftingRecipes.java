@@ -43,6 +43,10 @@ public final class CraftingRecipes {
     private final Map<Integer, Recipe> recipes = new LinkedHashMap<>();
     private List<Recipe> orderedRecipes = List.of();
 
+    List<Recipe> recipes() {
+        return this.orderedRecipes;
+    }
+
     public void read(final ByteBuf buffer, final ItemRewriter rewriter) {
         final Map<Integer, Recipe> updates = new LinkedHashMap<>();
         final Map<String, Set<Integer>> taggedItems = new HashMap<>();
@@ -90,7 +94,7 @@ public final class CraftingRecipes {
                                     final boolean shaped, final Map<Integer, Recipe> recipes) {
         final int count = readCount(buffer);
         for (int i = 0; i < count; i++) {
-            BedrockTypes.STRING.read(buffer); // Textual recipe ID.
+            final String identifier = Key.namespaced(BedrockTypes.STRING.read(buffer));
             final int width = shaped ? BedrockTypes.VAR_INT.read(buffer) : 0;
             final int height = shaped ? BedrockTypes.VAR_INT.read(buffer) : 0;
             final List<Ingredient> inputs = readIngredients(buffer, rewriter, taggedItems);
@@ -118,7 +122,7 @@ public final class CraftingRecipes {
             }
             final int occupied = (int) inputs.stream().filter(input -> !input.empty()).count();
             if (occupied > 0 && (shaped || occupied == inputs.size())) {
-                recipes.put(networkId, new Recipe(networkId, priority, width, height, symmetric, occupied, inputs, outputs));
+                recipes.put(networkId, new Recipe(identifier, networkId, priority, width, height, symmetric, occupied, inputs, outputs));
             }
         }
     }
@@ -167,7 +171,11 @@ public final class CraftingRecipes {
         return count;
     }
 
-    private record Ingredient(boolean empty, Set<Integer> ids, int data, int count) {
+    record Ingredient(boolean empty, Set<Integer> ids, int data, int count) {
+
+        short displayData() {
+            return (short) (this.data == ANY_DATA ? 0 : this.data);
+        }
 
         boolean matches(final BedrockItem item) {
             return this.empty ? item.isEmpty() : !item.isEmpty() && this.count > 0 && item.amount() >= this.count
@@ -176,7 +184,11 @@ public final class CraftingRecipes {
 
     }
 
-    private record Recipe(int networkId, int priority, int width, int height, boolean symmetric, int occupied, List<Ingredient> inputs, List<BedrockItem> outputs) {
+    record Recipe(String identifier, int networkId, int priority, int width, int height, boolean symmetric, int occupied, List<Ingredient> inputs, List<BedrockItem> outputs) {
+
+        boolean fits(final int gridWidth) {
+            return this.width == 0 ? this.inputs.size() <= gridWidth * gridWidth : this.width <= gridWidth && this.height <= gridWidth;
+        }
 
         int[] match(final BedrockItem[] items, final int gridWidth) {
             final int[] consumption = new int[items.length];

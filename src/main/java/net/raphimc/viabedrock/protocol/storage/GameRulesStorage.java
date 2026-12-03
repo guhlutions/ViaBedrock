@@ -35,7 +35,7 @@ import java.util.logging.Level;
 
 public class GameRulesStorage extends StoredObject {
 
-    // Maybe important: recipesUnlock, showRecipeMessages, showBorderEffect
+    // Maybe important: showBorderEffect
 
     private final Map<String, Object> gameRules = new HashMap<>(BedrockProtocol.MAPPINGS.getBedrockGameRules());
 
@@ -63,6 +63,8 @@ public class GameRulesStorage extends StoredObject {
                         PacketFactory.sendJavaGameEvent(this.user(), GameEventType.IMMEDIATE_RESPAWN, (boolean) gameRule.value() ? 1F : 0F);
                     } else if (gameRule.name().equalsIgnoreCase("doLimitedCrafting")) {
                         PacketFactory.sendJavaGameEvent(this.user(), GameEventType.LIMITED_CRAFTING, (boolean) gameRule.value() ? 1F : 0F);
+                    } else if (gameRule.name().equalsIgnoreCase("recipesUnlock")) {
+                        this.user().get(InventoryTracker.class).getRecipeBook().synchronize(false);
                     }
                 }
             }

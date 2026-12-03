@@ -55,7 +55,7 @@ public final class InitialPlayPackets extends StoredObject {
                 }
                 destination = this.worldPackets;
             }
-            case INVENTORY_SLOT, INVENTORY_CONTENT, INVENTORY_TRANSACTION, CRAFTING_DATA -> {
+            case INVENTORY_SLOT, INVENTORY_CONTENT, INVENTORY_TRANSACTION, CRAFTING_DATA, UNLOCKED_RECIPES -> {
                 if (serverState == State.PLAY) {
                     final ItemRewriter rewriter = this.user().get(ItemRewriter.class);
                     if (rewriter != null && !rewriter.getItems().isEmpty()) {

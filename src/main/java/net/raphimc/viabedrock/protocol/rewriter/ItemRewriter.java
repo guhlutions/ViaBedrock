@@ -75,6 +75,7 @@ public class ItemRewriter extends StoredObject {
     private final Type<BedrockItem> optionalItemType;
     private final Type<BedrockItem[]> itemArrayType;
     private final Type<BedrockItem> newItemType;
+    private final Type<BedrockItem> newItemTypeWithNetId;
     private final Type<BedrockItem> optionalNewItemType;
     private final Type<BedrockItem[]> newItemArrayType;
 
@@ -113,6 +114,7 @@ public class ItemRewriter extends StoredObject {
         this.optionalItemType = new OptionalType<>(this.itemType);
         this.itemArrayType = new ArrayType<>(this.itemType, BedrockTypes.UNSIGNED_VAR_INT);
         this.newItemType = new NetworkItemStackDescriptorType(this.items.getOrDefault("minecraft:shield", 0), this.blockItemValidBlockStates, false);
+        this.newItemTypeWithNetId = new NetworkItemStackDescriptorType(this.items.getOrDefault("minecraft:shield", 0), this.blockItemValidBlockStates, true);
         this.optionalNewItemType = new OptionalType<>(this.newItemType);
         this.newItemArrayType = new ArrayType<>(this.newItemType, BedrockTypes.UNSIGNED_VAR_INT);
     }
@@ -366,6 +368,10 @@ public class ItemRewriter extends StoredObject {
 
     public Type<BedrockItem> newItemType() {
         return this.newItemType;
+    }
+
+    public Type<BedrockItem> newItemTypeWithNetId() {
+        return this.newItemTypeWithNetId;
     }
 
     public Type<BedrockItem> optionalNewItemType() {

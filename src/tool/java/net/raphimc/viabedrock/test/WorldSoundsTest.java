@@ -25,12 +25,14 @@ import com.viaversion.viaversion.api.minecraft.chunks.Heightmap;
 import com.viaversion.viaversion.api.minecraft.chunks.PaletteType;
 import com.viaversion.viaversion.api.minecraft.entities.EntityTypes26_3;
 import com.viaversion.viaversion.api.minecraft.entitydata.EntityData;
+import com.viaversion.viaversion.api.minecraft.item.Item;
 import com.viaversion.viaversion.api.protocol.packet.Direction;
 import com.viaversion.viaversion.api.protocol.packet.PacketType;
 import com.viaversion.viaversion.api.protocol.packet.State;
 import com.viaversion.viaversion.api.protocol.version.ProtocolVersion;
 import com.viaversion.viaversion.api.type.Types;
 import com.viaversion.viaversion.api.type.types.chunk.ChunkType26_1;
+import com.viaversion.viaversion.api.type.types.version.VersionedTypes;
 import com.viaversion.viaversion.connection.UserConnectionImpl;
 import com.viaversion.viaversion.exception.CancelException;
 import com.viaversion.viaversion.protocol.ProtocolPipelineImpl;
@@ -47,17 +49,24 @@ import io.netty.channel.embedded.EmbeddedChannel;
 import net.raphimc.viabedrock.api.BedrockProtocolVersion;
 import net.raphimc.viabedrock.api.chunk.bitarray.BitArrayVersion;
 import net.raphimc.viabedrock.api.chunk.datapalette.BedrockDataPalette;
+import net.raphimc.viabedrock.api.model.BlockState;
 import net.raphimc.viabedrock.api.model.entity.ClientPlayerEntity;
 import net.raphimc.viabedrock.api.model.entity.Entity;
 import net.raphimc.viabedrock.protocol.BedrockProtocol;
 import net.raphimc.viabedrock.protocol.ClientboundBedrockPackets;
+import net.raphimc.viabedrock.protocol.ServerboundBedrockPackets;
 import net.raphimc.viabedrock.protocol.data.ProtocolConstants;
+import net.raphimc.viabedrock.protocol.data.enums.bedrock.ComplexInventoryTransaction_Type;
 import net.raphimc.viabedrock.protocol.data.enums.Dimension;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.ActorDataIds;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.ActorFlags;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.LevelEvent;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.ActorEvent;
+import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.ContainerID;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.GameType;
+import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.HandSlot;
+import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.ItemUseActionType;
+import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.ItemUseTriggerType;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.ItemVersion;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.SharedTypes_Legacy_ActorDamageCause;
 import net.raphimc.viabedrock.protocol.data.enums.java.GameEventType;
@@ -90,8 +99,10 @@ public final class WorldSoundsTest extends UserConnectionImpl implements AutoClo
 
     private static final Position3f PLAYER_POSITION = new Position3f(-10.5F, 66F, 20.25F);
     private static final Position3f BLOCK = new Position3f(-12F, 64F, 20F);
+    private static final int OAK_DOOR_ITEM_ID = 362;
     private static final int PLANKS_ITEM_ID = -900;
     private final Queue<ByteBuf> packets = new ArrayDeque<>();
+    private final Queue<ByteBuf> inventoryTransactions = new ArrayDeque<>();
     private final BedrockProtocol protocol;
     private final BlockStateRewriter blocks;
     private final ClientPlayerEntity player;
@@ -116,12 +127,15 @@ public final class WorldSoundsTest extends UserConnectionImpl implements AutoClo
                 test.localDestructionSounds();
             }
             try (WorldSoundsTest test = new WorldSoundsTest(protocol, ProtocolConstants.JAVA_VERSION)) {
+                test.placeOakDoor();
+            }
+            try (WorldSoundsTest test = new WorldSoundsTest(protocol, ProtocolConstants.JAVA_VERSION)) {
                 test.weather();
             }
             try (WorldSoundsTest test = new WorldSoundsTest(protocol, ProtocolVersion.v26_2)) {
                 test.olderClient();
             }
-            System.out.println("Placement, mining hit, block destruction, mob, global sound and weather tests passed");
+            System.out.println("Door placement, placement sounds, mining hit, block destruction, mob, global sound and weather tests passed");
         } finally {
             ToolPlatform.shutdown();
         }
@@ -236,6 +250,113 @@ public final class WorldSoundsTest extends UserConnectionImpl implements AutoClo
         check(this.packets.isEmpty(), "Replacing the clicked block emitted a second sound when the server omitted the block state");
     }
 
+    private void placeOakDoor() throws Exception {
+        this.prepareBlockInteractions(new ItemEntry("minecraft:wooden_door", OAK_DOOR_ITEM_ID, false, ItemVersion.None, null));
+        this.get(GameSessionStorage.class).setInventoryServerAuthoritative(true);
+        final BlockPosition support = blockPosition(BLOCK);
+        final BlockPosition lower = blockPosition(BLOCK.add(0, 1, 0));
+        final BlockPosition upper = blockPosition(BLOCK.add(0, 2, 0));
+        this.chunks.handleBlockChange(support, 0, this.blockId("stone"));
+        this.updateOakDoorStack(3, 41);
+
+        this.useItemOn(support, 0, 4);
+        this.expectDoorPlacementTransaction(support, 3, 41);
+        this.chunks.tick();
+        check(this.packets.isEmpty(), "Java received a placement acknowledgement before the Bedrock block updates");
+
+        // A later offhand click must not acknowledge the earlier placement while either half is unresolved.
+        this.useItemOn(support, 1, 5);
+        check(this.packets.isEmpty() && this.inventoryTransactions.isEmpty(), "The offhand click overtook the pending door placement");
+
+        this.updateDoorHalf(lower, "lower", 0);
+        this.chunks.tick();
+        check(this.packets.isEmpty(), "Java received a placement acknowledgement with only the lower half confirmed");
+        this.updateDoorHalf(upper, "upper", 1);
+        this.chunks.tick();
+        this.expectBlockAcknowledgement(5);
+
+        this.updateOakDoorStack(2, 42);
+        // The existing door must not confirm a second placement at the same position.
+        this.useItemOn(support, 0, 6);
+        this.expectDoorPlacementTransaction(support, 2, 42);
+        this.chunks.tick();
+        check(this.packets.isEmpty(), "An existing door falsely confirmed a new placement");
+        Thread.sleep(550);
+        this.chunks.tick();
+        this.expectBlockAcknowledgement(6);
+        check(this.packets.isEmpty(), "Unexpected Java packets remained after the door placement");
+    }
+
+    private void expectDoorPlacementTransaction(final BlockPosition support, final int count, final int stackId) {
+        final ByteBuf packet = this.inventoryTransactions.poll();
+        check(packet != null, "Missing Bedrock door placement transaction");
+        try {
+            check(BedrockTypes.VAR_INT.read(packet) == 0 && !packet.readBoolean()
+                    && BedrockTypes.UNSIGNED_VAR_INT.read(packet) == ComplexInventoryTransaction_Type.ItemUseTransaction.getValue()
+                    && BedrockTypes.UNSIGNED_VAR_INT.read(packet) == 0,
+                "The server-authoritative door placement sent speculative inventory actions");
+            check(BedrockTypes.VAR_INT.read(packet) == ItemUseActionType.Place.getValue()
+                    && packet.readUnsignedByte() == ItemUseTriggerType.Player_Input.getValue()
+                    && BedrockTypes.BLOCK_POSITION.read(packet).equals(support) && packet.readUnsignedByte() == 1
+                    && BedrockTypes.VAR_INT.read(packet) == 0 && packet.readUnsignedByte() == HandSlot.Mainhand.getValue(),
+                "The door placement did not use the selected hotbar slot on the top face of the support block");
+            check(packet.readShortLE() == OAK_DOOR_ITEM_ID && packet.readUnsignedShortLE() == count
+                    && BedrockTypes.UNSIGNED_VAR_INT.read(packet) == 0 && packet.readBoolean()
+                    && BedrockTypes.VAR_INT.read(packet) == stackId && BedrockTypes.UNSIGNED_VAR_INT.read(packet) == 0,
+                "The door placement did not preserve the authoritative item quantity, network ID and zero block runtime ID");
+        } finally {
+            packet.release();
+        }
+    }
+
+    private void updateDoorHalf(final BlockPosition position, final String half, final int upperBlockBit) throws Exception {
+        final BlockState bedrockState = BlockState.fromString(
+            "minecraft:wooden_door[door_hinge_bit=0,minecraft:cardinal_direction=east,open_bit=0,upper_block_bit=" + upperBlockBit + "]");
+        final BlockState javaState = BlockState.fromString("minecraft:oak_door[facing=north,half=" + half + ",hinge=left,open=false,powered=false]");
+        final ByteBuf packet = Unpooled.buffer();
+        BedrockTypes.BLOCK_POSITION.write(packet, position);
+        BedrockTypes.UNSIGNED_VAR_INT.write(packet, this.blocks.bedrockId(bedrockState));
+        packet.writeByte(3).writeByte(0); // Neighbors and network flags, standard block layer.
+        this.receive(ClientboundBedrockPackets.UPDATE_BLOCK, packet);
+        final ByteBuf updated = this.expect(ClientboundPackets26_3.BLOCK_UPDATE);
+        try {
+            check(Types.BLOCK_POSITION1_14.read(updated).equals(position)
+                    && Types.VAR_INT.readPrimitive(updated) == BedrockProtocol.MAPPINGS.getJavaBlockStates().get(javaState) && !updated.isReadable(),
+                "Java received an incorrect block update for the " + half + " half of the door");
+        } finally {
+            updated.release();
+        }
+    }
+
+    private void updateOakDoorStack(final int count, final int stackId) throws Exception {
+        final ByteBuf packet = Unpooled.buffer();
+        BedrockTypes.UNSIGNED_VAR_INT.write(packet, ContainerID.CONTAINER_ID_INVENTORY.getValue());
+        packet.writeByte(0).writeBoolean(false).writeBoolean(false); // Hotbar slot and absent optional container data.
+        packet.writeShortLE(OAK_DOOR_ITEM_ID).writeShortLE(count).writeByte(0).writeBoolean(true);
+        BedrockTypes.VAR_INT.write(packet, stackId);
+        packet.writeByte(0).writeByte(0); // No block runtime ID or item user data.
+        this.receive(ClientboundBedrockPackets.INVENTORY_SLOT, packet);
+        final ByteBuf updated = this.expect(ClientboundPackets26_3.CONTAINER_SET_SLOT);
+        try {
+            check(Types.VAR_INT.readPrimitive(updated) == 0 && Types.VAR_INT.readPrimitive(updated) == 0 && updated.readShort() == 36,
+                "The door stack update did not target Java's first hotbar slot");
+            final Item item = VersionedTypes.V26_3.item.read(updated);
+            check(item.identifier() == BedrockProtocol.MAPPINGS.getJavaItems().get("minecraft:oak_door") && item.amount() == count && !updated.isReadable(),
+                "Java received an incorrect door stack after the Bedrock slot update");
+        } finally {
+            updated.release();
+        }
+    }
+
+    private void expectBlockAcknowledgement(final int sequence) {
+        final ByteBuf packet = this.expect(ClientboundPackets26_3.BLOCK_CHANGED_ACK);
+        try {
+            check(Types.VAR_INT.readPrimitive(packet) == sequence && !packet.isReadable(), "Java received an incorrect block acknowledgement sequence");
+        } finally {
+            packet.release();
+        }
+    }
+
     private void localDestructionSounds() throws Exception {
         final int dirt = this.blockId("dirt");
         final int grass = this.blockId("grass_block");
@@ -275,21 +396,31 @@ public final class WorldSoundsTest extends UserConnectionImpl implements AutoClo
     }
 
     private void prepareBlockInteractions() {
-        this.chunks = new ChunkTracker(this, Dimension.OVERWORLD);
-        final BlockPosition position = blockPosition(BLOCK);
-        this.chunks.createChunk(position.x() >> 4, position.z() >> 4, 0);
-        this.put(new ItemRewriter(this, new ItemEntry[]{new ItemEntry("minecraft:oak_planks", PLANKS_ITEM_ID, false, ItemVersion.None, null)}));
+        this.prepareBlockInteractions(new ItemEntry("minecraft:oak_planks", PLANKS_ITEM_ID, false, ItemVersion.None, null));
         final BedrockItem held = new BedrockItem(PLANKS_ITEM_ID, (short) 0, (byte) 8);
         held.setBlockRuntimeId(this.blockId("oak_planks"));
         this.get(InventoryTracker.class).getInventoryContainer().setItem(0, held);
     }
 
+    private void prepareBlockInteractions(final ItemEntry... items) {
+        this.chunks = new ChunkTracker(this, Dimension.OVERWORLD);
+        final BlockPosition position = blockPosition(BLOCK);
+        this.chunks.createChunk(position.x() >> 4, position.z() >> 4, 0);
+        this.put(new ItemRewriter(this, items));
+    }
+
     private void useItemOn(final Position3f position) throws Exception {
-        final ByteBuf packet = Unpooled.buffer().writeByte(0); // Main hand.
-        Types.BLOCK_POSITION1_14.write(packet, blockPosition(position));
-        packet.writeByte(1).writeFloat(0.5F).writeFloat(1).writeFloat(0.5F).writeBoolean(false).writeBoolean(false).writeByte(1);
-        this.receive(Direction.SERVERBOUND, ServerboundPackets26_3.USE_ITEM_ON, packet);
+        this.useItemOn(blockPosition(position), 0, 1);
         this.expect(ClientboundPackets26_3.BLOCK_CHANGED_ACK).release();
+    }
+
+    private void useItemOn(final BlockPosition position, final int hand, final int sequence) throws Exception {
+        final ByteBuf packet = Unpooled.buffer();
+        Types.VAR_INT.write(packet, hand);
+        Types.BLOCK_POSITION1_14.write(packet, position);
+        packet.writeByte(1).writeFloat(0.5F).writeFloat(1).writeFloat(0.5F).writeBoolean(false).writeBoolean(false);
+        Types.VAR_INT.write(packet, sequence);
+        this.receive(Direction.SERVERBOUND, ServerboundPackets26_3.USE_ITEM_ON, packet);
     }
 
     private void playerAction(final PlayerActionAction action, final Position3f position) throws Exception {
@@ -565,12 +696,19 @@ public final class WorldSoundsTest extends UserConnectionImpl implements AutoClo
 
     @Override
     public void sendRawPacketToServer(final ByteBuf packet) {
-        packet.release();
+        try {
+            if (Types.VAR_INT.readPrimitive(packet) == ServerboundBedrockPackets.INVENTORY_TRANSACTION.getId()) {
+                this.inventoryTransactions.add(packet.retain());
+            }
+        } finally {
+            packet.release();
+        }
     }
 
     @Override
     public void close() {
         this.packets.forEach(ByteBuf::release);
+        this.inventoryTransactions.forEach(ByteBuf::release);
         ((EmbeddedChannel) this.getChannel()).finishAndReleaseAll();
     }
 

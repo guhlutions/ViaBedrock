@@ -20,6 +20,7 @@ package net.raphimc.viabedrock.protocol.storage;
 import com.viaversion.nbt.tag.CompoundTag;
 import com.viaversion.viaversion.api.connection.StoredObject;
 import com.viaversion.viaversion.api.connection.UserConnection;
+import com.viaversion.viaversion.api.minecraft.BlockFace;
 import com.viaversion.viaversion.api.minecraft.BlockPosition;
 import com.viaversion.viaversion.api.minecraft.ChunkPosition;
 import com.viaversion.viaversion.api.minecraft.blockentity.BlockEntity;
@@ -49,6 +50,7 @@ import net.raphimc.viabedrock.api.chunk.section.BedrockChunkSection;
 import net.raphimc.viabedrock.api.chunk.section.BedrockChunkSectionImpl;
 import net.raphimc.viabedrock.api.model.BedrockBlockState;
 import net.raphimc.viabedrock.api.model.BlockState;
+import net.raphimc.viabedrock.api.util.PacketFactory;
 import net.raphimc.viabedrock.protocol.BedrockProtocol;
 import net.raphimc.viabedrock.protocol.ServerboundBedrockPackets;
 import net.raphimc.viabedrock.protocol.data.ProtocolConstants;
@@ -72,6 +74,7 @@ public class ChunkTracker extends StoredObject {
 
     private static final byte[] FULL_LIGHT = new byte[ChunkSectionLight.LIGHT_LENGTH];
     private static final long PLACEMENT_SOUND_WINDOW = TimeUnit.SECONDS.toNanos(2);
+    private static final long DOOR_PLACEMENT_TIMEOUT = TimeUnit.MILLISECONDS.toNanos(500);
     private static final int MAX_PENDING_PLACEMENTS = 64;
 
     static {
@@ -89,6 +92,8 @@ public class ChunkTracker extends StoredObject {
     private final Set<SubChunkPosition> subChunkRequests = new HashSet<>();
     private final Set<SubChunkPosition> pendingSubChunks = new HashSet<>();
     private final Deque<LocalPlacement> localPlacements = new ArrayDeque<>();
+    private final Deque<DoorPlacement> doorPlacements = new ArrayDeque<>();
+    private int deferredBlockSequence = -1;
 
     private int centerX = 0;
     private int centerZ = 0;
@@ -185,6 +190,59 @@ public class ChunkTracker extends StoredObject {
 
     public int getBlockState(final BlockPosition blockPosition) {
         return this.getBlockState(0, blockPosition);
+    }
+
+    public void acknowledgeBlockChange(final int sequence) {
+        // Java acknowledges all predictions up to this sequence, including any pending door placements.
+        if (this.doorPlacements.isEmpty()) {
+            PacketFactory.sendJavaBlockChangedAck(this.user(), sequence);
+        } else {
+            this.deferredBlockSequence = Math.max(this.deferredBlockSequence, sequence);
+        }
+    }
+
+    public void awaitDoorPlacement(final int sequence, final BlockPosition clicked, final BlockPosition adjacent, final String doorId) {
+        // A door can replace the clicked block or be placed on the other side of the clicked face.
+        final BlockPosition clickedCandidate = this.hasDoor(clicked, doorId) ? null : clicked;
+        final BlockPosition adjacentCandidate = this.hasDoor(adjacent, doorId) ? null : adjacent;
+        if (clickedCandidate == null && adjacentCandidate == null) {
+            this.acknowledgeBlockChange(sequence);
+            return;
+        }
+        this.doorPlacements.addLast(new DoorPlacement(sequence, clickedCandidate, adjacentCandidate, doorId, System.nanoTime()));
+    }
+
+    private boolean hasDoor(final BlockPosition lowerPosition, final String doorId) {
+        if (lowerPosition == null) {
+            return false;
+        }
+        final BlockStateRewriter blocks = this.user().get(BlockStateRewriter.class);
+        final BlockState lower = blocks.blockState(this.getBlockState(lowerPosition));
+        if (lower == null || !doorId.equals(lower.namespacedIdentifier()) || !"0".equals(lower.properties().get("upper_block_bit"))) {
+            return false;
+        }
+        final BlockState upper = blocks.blockState(this.getBlockState(lowerPosition.getRelative(BlockFace.TOP)));
+        return upper != null && doorId.equals(upper.namespacedIdentifier()) && "1".equals(upper.properties().get("upper_block_bit"));
+    }
+
+    private void acknowledgeDoorPlacements() {
+        final long now = System.nanoTime();
+        int sequence = -1;
+        while (!this.doorPlacements.isEmpty()) {
+            final DoorPlacement placement = this.doorPlacements.getFirst();
+            if (now - placement.time() < DOOR_PLACEMENT_TIMEOUT
+                && !this.hasDoor(placement.clicked(), placement.doorId()) && !this.hasDoor(placement.adjacent(), placement.doorId())) {
+                break;
+            }
+            sequence = this.doorPlacements.removeFirst().sequence();
+        }
+        if (this.doorPlacements.isEmpty()) {
+            sequence = Math.max(sequence, this.deferredBlockSequence);
+            this.deferredBlockSequence = -1;
+        }
+        if (sequence >= 0) {
+            PacketFactory.sendJavaBlockChangedAck(this.user(), sequence);
+        }
     }
 
     public void recordLocalPlacement(final BlockPosition clicked, final BlockPosition adjacent, final String soundGroup) {
@@ -517,6 +575,10 @@ public class ChunkTracker extends StoredObject {
         }
         this.dirtyChunks.clear();
 
+        if (!this.doorPlacements.isEmpty() && this.user().get(ChunkTracker.class) == this) {
+            this.acknowledgeDoorPlacements();
+        }
+
         if (this.user().get(EntityTracker.class) == null || !this.user().get(EntityTracker.class).getClientPlayer().isInitiallySpawned()) {
             return;
         }
@@ -796,6 +858,9 @@ public class ChunkTracker extends StoredObject {
     }
 
     private record LocalPlacement(BlockPosition clicked, BlockPosition adjacent, String soundGroup, long time) {
+    }
+
+    private record DoorPlacement(int sequence, BlockPosition clicked, BlockPosition adjacent, String doorId, long time) {
     }
 
     private record SubChunkPosition(int chunkX, int subChunkY, int chunkZ) {

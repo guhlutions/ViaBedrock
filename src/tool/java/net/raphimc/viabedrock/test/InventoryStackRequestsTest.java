@@ -113,6 +113,7 @@ public final class InventoryStackRequestsTest extends UserConnectionImpl impleme
     private static final int BEDROCK_CRAFTING_TABLE = 58;
     private static final int BEDROCK_STICK = 280;
     private static final int BEDROCK_WOODEN_PICKAXE = 270;
+    private static final int BEDROCK_OAK_DOOR = 362;
     private static final int BEDROCK_BUCKET = 325;
     private static final BlockPosition TARGET = new BlockPosition(0, 64, 0);
     private final Deque<SentPacket> sent = new ArrayDeque<>();
@@ -159,6 +160,9 @@ public final class InventoryStackRequestsTest extends UserConnectionImpl impleme
             }
             try (InventoryStackRequestsTest test = new InventoryStackRequestsTest(protocol)) {
                 test.workbenchCrafting();
+            }
+            try (InventoryStackRequestsTest test = new InventoryStackRequestsTest(protocol)) {
+                test.craftOakDoors();
             }
             try (InventoryStackRequestsTest test = new InventoryStackRequestsTest(protocol)) {
                 test.inventoryRecipeBook();
@@ -239,7 +243,7 @@ public final class InventoryStackRequestsTest extends UserConnectionImpl impleme
             itemEntry("wool", 792), itemEntry("log", 794), itemEntry("red_wool", -556), itemEntry("spruce_log", -569),
             itemEntry("filled_map", 423), itemEntry("empty_map", 526),
             itemEntry("stick", BEDROCK_STICK), itemEntry("bucket", BEDROCK_BUCKET), itemEntry("crafting_table", BEDROCK_CRAFTING_TABLE),
-            itemEntry("wooden_pickaxe", BEDROCK_WOODEN_PICKAXE)
+            itemEntry("wooden_pickaxe", BEDROCK_WOODEN_PICKAXE), itemEntry("wooden_door", BEDROCK_OAK_DOOR)
         };
     }
 
@@ -638,6 +642,62 @@ public final class InventoryStackRequestsTest extends UserConnectionImpl impleme
         this.accept(-9, Slot.crafting(32, 0, 0), Slot.crafting(33, 0, 0), Slot.crafting(34, 0, 0), Slot.crafting(36, 0, 0),
             Slot.crafting(39, 0, 0), Slot.hotbar(8, 1, 51));
         check(this.expectContent(0)[44].identifier() == pickaxe.identifier() && this.expectContent(7)[0].isEmpty(), "The workbench craft did not finish");
+    }
+
+    private void craftOakDoors() throws Exception {
+        this.prepareMenus("minecraft:crafting_table");
+        final int doorRecipeId = 3677;
+        final ByteBuf recipes = Unpooled.buffer().writeByte(1); // One shaped recipe.
+        BedrockTypes.STRING.write(recipes, "minecraft:wooden_door");
+        BedrockTypes.VAR_INT.write(recipes, 2);
+        BedrockTypes.VAR_INT.write(recipes, 3);
+        recipes.writeByte(6);
+        for (int i = 0; i < 6; i++) {
+            writeRecipeIngredient(recipes, "minecraft:oak_planks", Short.MAX_VALUE);
+        }
+        recipes.writeByte(1);
+        writeRecipeItem(recipes, BEDROCK_OAK_DOOR, 3);
+        writeRecipeEnd(recipes, true, doorRecipeId);
+        recipes.writeZero(10).writeBoolean(true);
+        this.receive(Direction.CLIENTBOUND, ClientboundBedrockPackets.CRAFTING_DATA, recipes);
+        this.open(7, ContainerType.WORKBENCH);
+        this.expectOpen(7, BedrockProtocol.MAPPINGS.getBedrockToJavaContainers().get(ContainerType.WORKBENCH));
+        this.expectContent(7);
+
+        final int[] gridSlots = {32, 33, 35, 36, 38, 39};
+        final Slot[] responseSlots = new Slot[gridSlots.length + 1];
+        final HashedStructuredItem expected = hashed("minecraft:oak_door", 3);
+        for (int i = 0; i < gridSlots.length; i++) {
+            this.updateHud(gridSlots[i], BEDROCK_PLANKS, 1, 21 + i);
+            final Item result = this.expectContent(7)[0];
+            if (i == gridSlots.length - 1) {
+                check(result.identifier() == expected.identifier() && result.amount() == 3, "The 2x3 oak recipe did not show three doors");
+            }
+            responseSlots[i] = Slot.crafting(gridSlots[i], 0, 0);
+        }
+        this.click(7, 0, 0, ContainerInput.QUICK_MOVE, Map.of(45, expected), HashedStructuredItem.empty());
+        final ByteBuf request = Unpooled.wrappedBuffer(ByteBufUtil.decodeHexDump(this.expect(ServerboundBedrockPackets.ITEM_STACK_REQUEST)));
+        try {
+            check(request.readUnsignedByte() == 1 && BedrockTypes.VAR_INT.read(request) == -1 && request.readUnsignedByte() == 9,
+                "Door crafting should send one request with six ingredient consumes");
+            check(request.readUnsignedByte() == 10 && request.readUnsignedByte() == 12 && BedrockTypes.UNSIGNED_VAR_INT.read(request) == doorRecipeId
+                && request.readUnsignedByte() == 1, "The request did not select the Bedrock door recipe");
+            check(request.readUnsignedByte() == 18 && request.readUnsignedByte() == 20 && request.readUnsignedByte() == 1,
+                "Door crafting should supply one result descriptor");
+            check(request.readUnsignedByte() == 1 && request.readUnsignedByte() == 1 && BedrockTypes.STRING.read(request).equals("minecraft:wooden_door")
+                && BedrockTypes.VAR_INT.read(request) == 0 && request.readUnsignedShortLE() == 3 && BedrockTypes.UNSIGNED_VAR_INT.read(request) == 0,
+                "Door crafting did not send the three Bedrock door items with their correct metadata");
+        } finally {
+            request.release();
+        }
+        responseSlots[gridSlots.length] = Slot.hotbar(8, 3, 41);
+        this.accept(-1, responseSlots);
+        final Item confirmed = this.expectContent(0)[44];
+        check(confirmed.identifier() == expected.identifier() && confirmed.amount() == 3 && this.expectContent(7)[0].isEmpty(),
+            "Bedrock confirmation did not leave all three oak doors in the hotbar");
+        final BedrockItem doors = this.inventory.getInventoryContainer().getItem(8);
+        check(doors.identifier() == BEDROCK_OAK_DOOR && doors.blockRuntimeId() == 0 && doors.netId() == 41,
+            "Crafting did not preserve the authoritative Bedrock door stack");
     }
 
     private void dragIngredients(final int container, final String ingredient, final int... slots) throws Exception {

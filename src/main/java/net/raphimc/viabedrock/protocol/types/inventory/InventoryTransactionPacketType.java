@@ -130,7 +130,7 @@ public class InventoryTransactionPacketType extends Type<BedrockInventoryTransac
                 buffer.writeByte(data.face());
                 BedrockTypes.VAR_INT.write(buffer, data.hotbarSlot());
                 buffer.writeByte(data.handSlot().getValue());
-                itemRewriter.newItemType().write(buffer, data.itemInHand());
+                itemRewriter.newItemTypeWithNetId().write(buffer, data.itemInHand());
                 BedrockTypes.POSITION_3F.write(buffer, data.playerPosition());
                 BedrockTypes.POSITION_3F.write(buffer, data.clickPosition());
                 BedrockTypes.UNSIGNED_VAR_INT.write(buffer, data.blockRuntimeId());

@@ -62,6 +62,7 @@ import net.raphimc.viabedrock.protocol.rewriter.BlockStateRewriter;
 import net.raphimc.viabedrock.protocol.types.BedrockTypes;
 
 import java.util.*;
+import java.util.concurrent.TimeUnit;
 import java.util.logging.Level;
 import java.util.stream.Collectors;
 
@@ -70,6 +71,8 @@ import java.util.stream.Collectors;
 public class ChunkTracker extends StoredObject {
 
     private static final byte[] FULL_LIGHT = new byte[ChunkSectionLight.LIGHT_LENGTH];
+    private static final long PLACEMENT_SOUND_WINDOW = TimeUnit.SECONDS.toNanos(2);
+    private static final int MAX_PENDING_PLACEMENTS = 64;
 
     static {
         Arrays.fill(FULL_LIGHT, (byte) 0xFF);
@@ -85,6 +88,7 @@ public class ChunkTracker extends StoredObject {
 
     private final Set<SubChunkPosition> subChunkRequests = new HashSet<>();
     private final Set<SubChunkPosition> pendingSubChunks = new HashSet<>();
+    private final Deque<LocalPlacement> localPlacements = new ArrayDeque<>();
 
     private int centerX = 0;
     private int centerZ = 0;
@@ -181,6 +185,30 @@ public class ChunkTracker extends StoredObject {
 
     public int getBlockState(final BlockPosition blockPosition) {
         return this.getBlockState(0, blockPosition);
+    }
+
+    public void recordLocalPlacement(final BlockPosition clicked, final BlockPosition adjacent, final String soundGroup) {
+        final long now = System.nanoTime();
+        this.localPlacements.removeIf(placement -> now - placement.time() >= PLACEMENT_SOUND_WINDOW);
+        if (this.localPlacements.size() == MAX_PENDING_PLACEMENTS) {
+            this.localPlacements.removeFirst();
+        }
+        this.localPlacements.addLast(new LocalPlacement(clicked, adjacent, soundGroup, now));
+    }
+
+    public boolean consumeLocalPlacement(final BlockPosition position, final String soundGroup) {
+        final long now = System.nanoTime();
+        final Iterator<LocalPlacement> placements = this.localPlacements.iterator();
+        while (placements.hasNext()) {
+            final LocalPlacement placement = placements.next();
+            if (now - placement.time() >= PLACEMENT_SOUND_WINDOW) {
+                placements.remove();
+            } else if (placement.soundGroup().equals(soundGroup) && (placement.clicked().equals(position) || placement.adjacent().equals(position))) {
+                placements.remove();
+                return true;
+            }
+        }
+        return false;
     }
 
     public int getBlockState(final int layer, final BlockPosition blockPosition) {
@@ -385,6 +413,9 @@ public class ChunkTracker extends StoredObject {
         final int prevBlockState = palette.idAt(sectionX, sectionY, sectionZ);
         final String prevTag = blockStateRewriter.tag(prevBlockState);
         palette.setIdAt(sectionX, sectionY, sectionZ, blockState);
+        if (layer == 0 && prevBlockState == this.bedrockAirId() && blockState != prevBlockState) {
+            this.user().get(BreakingTracker.class).blockReplaced(blockPosition);
+        }
         final String tag = blockStateRewriter.tag(blockState);
 
         int remappedBlockState = this.getJavaBlockState(section, sectionX, sectionY, sectionZ);
@@ -770,6 +801,9 @@ public class ChunkTracker extends StoredObject {
                 }
             }
         }
+    }
+
+    private record LocalPlacement(BlockPosition clicked, BlockPosition adjacent, String soundGroup, long time) {
     }
 
     private record SubChunkPosition(int chunkX, int subChunkY, int chunkZ) {

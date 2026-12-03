@@ -229,6 +229,11 @@ public class BlockStateRewriter implements StorableObject {
         return this.blockStateMappings.inverse().get(bedrockBlockStateId);
     }
 
+    public String soundGroup(final int bedrockBlockStateId) {
+        final BlockState block = this.blockState(bedrockBlockStateId);
+        return block != null ? BedrockProtocol.MAPPINGS.getBedrockBlockSounds().get(block.namespacedIdentifier()) : null;
+    }
+
     public int bedrockId(final int legacyBlockStateId) {
         return this.legacyBlockStateIdMappings.get(legacyBlockStateId);
     }

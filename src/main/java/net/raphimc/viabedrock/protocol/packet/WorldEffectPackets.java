@@ -30,7 +30,6 @@ import com.viaversion.viaversion.api.type.types.version.VersionedTypes;
 import com.viaversion.viaversion.protocols.v26_2to26_3.packet.ClientboundPackets26_3;
 import com.viaversion.viaversion.util.Key;
 import net.raphimc.viabedrock.ViaBedrock;
-import net.raphimc.viabedrock.api.model.BlockState;
 import net.raphimc.viabedrock.api.model.entity.Entity;
 import net.raphimc.viabedrock.api.resourcepack.definition.SoundDefinitions;
 import net.raphimc.viabedrock.api.resourcepack.definition.TextDefinitions;
@@ -212,6 +211,7 @@ public final class WorldEffectPackets {
             final UserConnection user = wrapper.user();
             final EntityTracker entityTracker = user.get(EntityTracker.class);
             final Entity entity = entityUniqueId != -1 && entityTracker != null ? entityTracker.getEntityByUid(entityUniqueId) : null;
+            final Entity listener = entityTracker != null ? entityTracker.getClientPlayer() : null;
             final Position3f position = fireAt != null ? fireAt : eventPosition;
             final SoundDefinitions.ConfiguredSound configuredSound;
             final boolean entitySound;
@@ -231,9 +231,10 @@ public final class WorldEffectPackets {
                     entitySound = false;
                 }
                 case "place" -> {
-                    // TODO: Mixin in VFP and a setting, Block place sounds are sent by the server
-                    wrapper.cancel();
-                    return;
+                    final boolean hasActor = entityUniqueId != -1 && entityUniqueId != 0;
+                    final boolean localActor = hasActor && listener != null && (entityUniqueId == listener.uniqueId() || entity == null && entityUniqueId == listener.runtimeId());
+                    configuredSound = findPlacementSound(user, position, data, hasActor, localActor);
+                    entitySound = false;
                 }
                 default -> {
                     final String entityType = entityIdentifier.isEmpty() || entityIdentifier.equals(":")
@@ -242,14 +243,14 @@ public final class WorldEffectPackets {
                     final SoundDefinitions.ConfiguredSound mobSound = entityType != null ? findEntitySound(soundEvent, entityType, baby) : null;
                     entitySound = mobSound != null;
                     configuredSound = entitySound ? mobSound : findWorldSound(user, soundEvent, data, position);
-                    if (configuredSound == null) {
-                        if (LEVEL_SOUND_DEBUG_LOG) {
-                            ViaBedrock.getPlatform().getLogger().log(Level.WARNING, "Missing level sound event mapping for " + soundEvent + " with entity identifier '" + entityIdentifier + "' and data " + data);
-                        }
-                        wrapper.cancel();
-                        return;
-                    }
                 }
+            }
+            if (configuredSound == null) {
+                if (LEVEL_SOUND_DEBUG_LOG) {
+                    ViaBedrock.getPlatform().getLogger().log(Level.WARNING, "No level sound for " + soundEvent + " with entity identifier '" + entityIdentifier + "' and data " + data);
+                }
+                wrapper.cancel();
+                return;
             }
             final BedrockMappingData.JavaSound javaSound = BedrockProtocol.MAPPINGS.getBedrockToJavaSounds().get(configuredSound.sound());
             if (javaSound == null) {
@@ -266,7 +267,6 @@ public final class WorldEffectPackets {
                 wrapper.write(Types.VAR_INT, entity.javaId());
                 writeSoundVolumeAndPitch(wrapper, configuredSound);
             } else {
-                final Entity listener = entityTracker != null ? entityTracker.getClientPlayer() : null;
                 final Position3f source = isGlobal || !isFinite(position) ? (listener != null ? listener.position() : null) : position;
                 if (source == null || !isFinite(source)) {
                     wrapper.cancel();
@@ -766,6 +766,27 @@ public final class WorldEffectPackets {
         return soundEvents != null ? soundEvents.get(type) : null;
     }
 
+    private static SoundDefinitions.ConfiguredSound findPlacementSound(final UserConnection user, final Position3f position, final int data,
+                                                                      final boolean hasActor, final boolean localActor) {
+        final BlockStateRewriter blocks = user.get(BlockStateRewriter.class);
+        if (blocks == null) {
+            return null;
+        }
+        final ChunkTracker chunks = user.get(ChunkTracker.class);
+        final BlockPosition blockPosition = isFinite(position) ? blockPosition(position) : null;
+        String soundGroup = blocks.soundGroup(data);
+        if (soundGroup == null && chunks != null && blockPosition != null) {
+            soundGroup = blocks.soundGroup(chunks.getBlockState(blockPosition));
+        }
+        // Some servers broadcast block sounds without a source actor.
+        final boolean predicted = (!hasActor || localActor) && chunks != null && blockPosition != null && soundGroup != null
+            && chunks.consumeLocalPlacement(blockPosition, soundGroup);
+        if (localActor || predicted || soundGroup == null) {
+            return null;
+        }
+        return BedrockProtocol.MAPPINGS.getBedrockLevelSoundEvents().getOrDefault("place", Map.of()).get(soundGroup);
+    }
+
     private static SoundDefinitions.ConfiguredSound findWorldSound(final UserConnection user, final String soundEvent, final int data, final Position3f position) {
         final Map<String, SoundDefinitions.ConfiguredSound> soundEvents = BedrockProtocol.MAPPINGS.getBedrockLevelSoundEvents().get(soundEvent);
         if (soundEvents == null) {
@@ -800,8 +821,7 @@ public final class WorldEffectPackets {
             return null;
         }
         final BlockStateRewriter blocks = user.get(BlockStateRewriter.class);
-        final BlockState block = blocks != null ? blocks.blockState(blockStateId) : null;
-        final String material = block != null ? BedrockProtocol.MAPPINGS.getBedrockBlockSounds().get(block.namespacedIdentifier()) : null;
+        final String material = blocks != null ? blocks.soundGroup(blockStateId) : null;
         if (material == null) {
             return fallbackToStone ? sounds.get("stone") : null;
         }

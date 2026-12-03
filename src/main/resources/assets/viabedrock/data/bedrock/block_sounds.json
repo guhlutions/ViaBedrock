@@ -479,6 +479,7 @@
   "minecraft:granite_stairs": "stone",
   "minecraft:granite_wall": "stone",
   "minecraft:grass": "grass",
+  "minecraft:grass_block": "grass",
   "minecraft:grass_path": "grass",
   "minecraft:gravel": "gravel",
   "minecraft:gray_candle": "candle",

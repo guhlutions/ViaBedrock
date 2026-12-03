@@ -35,6 +35,7 @@ import net.raphimc.viabedrock.protocol.ClientboundBedrockPackets;
 import net.raphimc.viabedrock.protocol.PlayerActionPacketFactory;
 import net.raphimc.viabedrock.protocol.ServerboundBedrockPackets;
 import net.raphimc.viabedrock.protocol.data.enums.Direction;
+import net.raphimc.viabedrock.protocol.data.enums.bedrock.AbilitiesIndex;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.ComplexInventoryTransaction_Type;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.*;
 import net.raphimc.viabedrock.protocol.data.enums.java.generated.GameMode;
@@ -47,7 +48,9 @@ import net.raphimc.viabedrock.protocol.model.inventory.BedrockInventoryTransacti
 import net.raphimc.viabedrock.protocol.model.inventory.InventoryActionData;
 import net.raphimc.viabedrock.protocol.model.inventory.InventorySource;
 import net.raphimc.viabedrock.protocol.model.inventory.InventoryTransactionData;
+import net.raphimc.viabedrock.protocol.rewriter.BlockStateRewriter;
 import net.raphimc.viabedrock.protocol.rewriter.InventoryTransactionRewriter;
+import net.raphimc.viabedrock.protocol.rewriter.ItemRewriter;
 import net.raphimc.viabedrock.protocol.storage.ChunkTracker;
 import net.raphimc.viabedrock.protocol.storage.EntityTracker;
 import net.raphimc.viabedrock.protocol.storage.InventoryTracker;
@@ -205,20 +208,36 @@ public final class InteractionPackets {
                 return;
             }
 
+            final InventoryContainer inventory = inventoryTracker.getInventoryContainer();
+            final BedrockItem heldItem = inventory.getSelectedHotbarItem();
+            final BlockPosition adjacent = position.getRelative(face);
+            if (!heldItem.isEmpty() && clientPlayer.abilities().getBooleanValue(AbilitiesIndex.Build)) {
+                final BlockStateRewriter blocks = wrapper.user().get(BlockStateRewriter.class);
+                String soundGroup = heldItem.blockRuntimeId() != 0 ? blocks.soundGroup(heldItem.blockRuntimeId()) : null;
+                if (soundGroup == null) {
+                    final String itemIdentifier = wrapper.user().get(ItemRewriter.class).getItems().inverse().get(heldItem.identifier());
+                    soundGroup = BedrockProtocol.MAPPINGS.getBedrockBlockSounds().get(itemIdentifier);
+                }
+                if (soundGroup != null) {
+                    // A placement may replace the clicked block or use the space next to that face.
+                    chunkTracker.recordLocalPlacement(position, adjacent, soundGroup);
+                }
+            }
+
             // The bedrock client will send a start item use on action to the server first.
             PlayerActionPacketFactory.sendBedrockPlayerAction(
                 wrapper.user(),
                 clientPlayer.runtimeId(),
                 PlayerActionType.StartItemUseOn,
                 position,
-                insideBlock ? position : position.getRelative(face),
+                insideBlock ? position : adjacent,
                 faceInt
             );
 
             // This is the main packet that the bedrock client use to interact with block.The rest of the
             final PacketWrapper transactionPacket = PacketWrapper.create(ServerboundBedrockPackets.INVENTORY_TRANSACTION, wrapper.user());
 
-            BedrockItem predictedToItem = inventoryTracker.getInventoryContainer().getSelectedHotbarItem().copy();
+            BedrockItem predictedToItem = heldItem.copy();
             // This is not entirely correct, but at least it's more accurate than not sending actions or sending the original item data.
             if (predictedToItem.blockRuntimeId() != 0 && clientPlayer.javaGameMode() != GameMode.CREATIVE) {
                 predictedToItem.setAmount(predictedToItem.amount() - 1);
@@ -233,8 +252,8 @@ public final class InteractionPackets {
                 List.of(
                     new InventoryActionData(
                         new InventorySource(InventorySourceType.Container_Inventory, ContainerID.CONTAINER_ID_INVENTORY.getValue(), InventorySourceFlags.No_Flag),
-                        inventoryTracker.getInventoryContainer().getSelectedHotbarSlot(),
-                        inventoryTracker.getInventoryContainer().getSelectedHotbarItem(),
+                        inventory.getSelectedHotbarSlot(),
+                        heldItem,
                         predictedToItem
                     )
                 ),
@@ -244,9 +263,9 @@ public final class InteractionPackets {
                     ItemUseTriggerType.Player_Input,
                     position,
                     faceInt,
-                    inventoryTracker.getInventoryContainer().getSelectedHotbarSlot(),
+                    inventory.getSelectedHotbarSlot(),
                     HandSlot.Mainhand,
-                    inventoryTracker.getInventoryContainer().getSelectedHotbarItem(),
+                    heldItem,
                     clientPlayer.position(),
                     clickPosition,
                     chunkTracker.getBlockState(position),

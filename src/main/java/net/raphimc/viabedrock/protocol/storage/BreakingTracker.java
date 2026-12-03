@@ -22,6 +22,7 @@ import com.viaversion.viaversion.api.connection.UserConnection;
 import com.viaversion.viaversion.api.minecraft.BlockPosition;
 import net.raphimc.viabedrock.api.util.PacketFactory;
 import net.raphimc.viabedrock.protocol.model.Position3f;
+import net.raphimc.viabedrock.protocol.rewriter.BlockStateRewriter;
 
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -32,6 +33,7 @@ public class BreakingTracker extends StoredObject {
 
     private static final long HIT_SOUND_INTERVAL = TimeUnit.MILLISECONDS.toNanos(200);
     private static final long DESTROY_SOUND_INTERVAL = TimeUnit.MILLISECONDS.toNanos(250);
+    private static final long LOCAL_DESTROY_SOUND_WINDOW = TimeUnit.SECONDS.toNanos(2);
 
     private final AtomicInteger idCounter = new AtomicInteger(1);
 
@@ -46,7 +48,7 @@ public class BreakingTracker extends StoredObject {
     public void tick() {
         final long now = System.nanoTime();
         this.hitSounds.values().removeIf(time -> now - time >= HIT_SOUND_INTERVAL);
-        this.destroySounds.values().removeIf(sound -> now - sound.time() >= DESTROY_SOUND_INTERVAL);
+        this.destroySounds.values().removeIf(sound -> sound.expired(now));
 
         for (Map.Entry<Position3f, BlockCrackingInfo> entry : this.blockCrackingInfos.entrySet()) {
             final Position3f position3f = entry.getKey();
@@ -64,6 +66,10 @@ public class BreakingTracker extends StoredObject {
 
     public boolean shouldPlayHitSound(final BlockPosition position) {
         final long now = System.nanoTime();
+        final DestroySound destroy = this.destroySounds.get(position);
+        if (destroy != null && !destroy.expired(now)) {
+            return false;
+        }
         final Long lastSound = this.hitSounds.get(position);
         if (lastSound != null && now - lastSound < HIT_SOUND_INTERVAL) {
             return false;
@@ -72,17 +78,40 @@ public class BreakingTracker extends StoredObject {
         return true;
     }
 
+    public void recordLocalDestroySound(final BlockPosition position, final int blockState) {
+        this.destroySounds.put(position, new DestroySound(blockState, DestroySoundSource.JAVA_CLIENT, System.nanoTime()));
+    }
+
+    public void blockReplaced(final BlockPosition position) {
+        this.hitSounds.remove(position);
+        this.destroySounds.remove(position);
+    }
+
     public boolean shouldPlayDestroySound(final BlockPosition position, final int blockState, final boolean fromLevelEvent) {
         final long now = System.nanoTime();
+        final DestroySoundSource source = fromLevelEvent ? DestroySoundSource.BEDROCK_EFFECT : DestroySoundSource.BEDROCK_SOUND;
         final DestroySound previous = this.destroySounds.get(position);
-        // The same destruction can arrive as a particle event and as a separate sound packet.
-        if (previous != null && now - previous.time() < DESTROY_SOUND_INTERVAL
-            && previous.blockState() == blockState && previous.fromLevelEvent() != fromLevelEvent) {
-            this.destroySounds.remove(position, previous);
-            return false;
+        if (previous != null && !previous.expired(now)) {
+            if (previous.source() == DestroySoundSource.JAVA_CLIENT) {
+                return false; // The Java client already played its predicted block break.
+            }
+            if (previous.source() != source && this.sameSoundGroup(previous.blockState(), blockState)) {
+                // The same Bedrock destruction can arrive as an effect and as a separate sound.
+                this.destroySounds.remove(position, previous);
+                return false;
+            }
         }
-        this.destroySounds.put(position, new DestroySound(blockState, fromLevelEvent, now));
+        this.destroySounds.put(position, new DestroySound(blockState, source, now));
         return true;
+    }
+
+    private boolean sameSoundGroup(final int first, final int second) {
+        if (first == second) {
+            return true;
+        }
+        final BlockStateRewriter blocks = this.user().get(BlockStateRewriter.class);
+        final String group = blocks.soundGroup(first);
+        return group != null && group.equals(blocks.soundGroup(second));
     }
 
     public void stopCracking(final Position3f position3f) {
@@ -174,7 +203,18 @@ public class BreakingTracker extends StoredObject {
         }
     }
 
-    private record DestroySound(int blockState, boolean fromLevelEvent, long time) {
+    private enum DestroySoundSource {
+        JAVA_CLIENT,
+        BEDROCK_EFFECT,
+        BEDROCK_SOUND
+    }
+
+    private record DestroySound(int blockState, DestroySoundSource source, long time) {
+
+        boolean expired(final long now) {
+            return now - this.time >= (this.source == DestroySoundSource.JAVA_CLIENT ? LOCAL_DESTROY_SOUND_WINDOW : DESTROY_SOUND_INTERVAL);
+        }
+
     }
 
 }

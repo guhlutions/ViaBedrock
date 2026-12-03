@@ -127,6 +127,11 @@ public final class BedrockSoundListGenerator {
                 blockSounds.put(blockEntry.getKey(), blockEntry.getValue().sound());
             }
         }
+        // The resource pack still uses the old name for the grass block.
+        final String grassSound = blockSounds.get("minecraft:grass");
+        if (grassSound != null) {
+            blockSounds.putIfAbsent("minecraft:grass_block", grassSound);
+        }
 
         final JsonObject blockSoundsJson = new JsonObject();
         blockSounds.forEach(blockSoundsJson::addProperty);

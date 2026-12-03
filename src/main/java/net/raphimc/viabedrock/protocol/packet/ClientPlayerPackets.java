@@ -323,7 +323,11 @@ public final class ClientPlayerPackets {
                 case START_DESTROY_BLOCK -> {
                     clientPlayer.sendSwingPacketToServer();
                     clientPlayer.cancelNextSwingPacket();
-                    clientPlayer.setBlockBreakingInfo(new ClientPlayerEntity.BlockBreakingInfo(position, direction));
+                    final int blockState = chunkTracker.getBlockState(position);
+                    clientPlayer.setBlockBreakingInfo(new ClientPlayerEntity.BlockBreakingInfo(position, direction, blockState));
+                    if (blockState != chunkTracker.bedrockAirId() && clientPlayer.javaGameMode() == GameMode.CREATIVE) {
+                        wrapper.user().get(BreakingTracker.class).recordLocalDestroySound(position, blockState);
+                    }
                     // TODO: Handle instant breaking
                     // TODO: Test breaking fire
                     // TODO: The java client keeps spamming swing packets while waiting for the block break cooldown. Those need to be cancelled
@@ -336,7 +340,12 @@ public final class ClientPlayerPackets {
                 }
                 case STOP_DESTROY_BLOCK -> {
                     clientPlayer.cancelNextSwingPacket();
+                    final ClientPlayerEntity.BlockBreakingInfo breaking = clientPlayer.blockBreakingInfo();
                     clientPlayer.setBlockBreakingInfo(null);
+                    final int blockState = breaking != null && breaking.position().equals(position) ? breaking.blockState() : chunkTracker.getBlockState(position);
+                    if (blockState != chunkTracker.bedrockAirId()) {
+                        wrapper.user().get(BreakingTracker.class).recordLocalDestroySound(position, blockState);
+                    }
 
                     if (!gameSession.isBlockBreakingServerAuthoritative()) {
                         clientPlayer.addAuthInputBlockAction(new ClientPlayerEntity.AuthInputBlockAction(PlayerActionType.StopDestroyBlock));
@@ -352,7 +361,9 @@ public final class ClientPlayerPackets {
                     PacketFactory.sendJavaBlockUpdate(wrapper.user(), position, ProtocolConstants.JAVA_AIR_ID);
                 }
                 case CHANGE_DESTROY_DIRECTION -> {
-                    clientPlayer.setBlockBreakingInfo(new ClientPlayerEntity.BlockBreakingInfo(position, direction));
+                    final ClientPlayerEntity.BlockBreakingInfo breaking = clientPlayer.blockBreakingInfo();
+                    final int blockState = breaking != null && breaking.position().equals(position) ? breaking.blockState() : chunkTracker.getBlockState(position);
+                    clientPlayer.setBlockBreakingInfo(new ClientPlayerEntity.BlockBreakingInfo(position, direction, blockState));
                     clientPlayer.addAuthInputBlockAction(new ClientPlayerEntity.AuthInputBlockAction(PlayerActionType.ContinueDestroyBlock, position, direction.ordinal()));
                 }
                 case SWAP_ITEM_WITH_OFFHAND, STAB -> {

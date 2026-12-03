@@ -22,6 +22,7 @@ import com.viaversion.viaversion.api.minecraft.BlockPosition;
 import com.viaversion.viaversion.api.minecraft.entities.EntityTypes26_3;
 import com.viaversion.viaversion.api.minecraft.entitydata.EntityData;
 import com.viaversion.viaversion.api.protocol.packet.Direction;
+import com.viaversion.viaversion.api.protocol.packet.PacketType;
 import com.viaversion.viaversion.api.protocol.packet.State;
 import com.viaversion.viaversion.api.protocol.version.ProtocolVersion;
 import com.viaversion.viaversion.api.type.Types;
@@ -30,6 +31,7 @@ import com.viaversion.viaversion.exception.CancelException;
 import com.viaversion.viaversion.protocol.ProtocolPipelineImpl;
 import com.viaversion.viaversion.protocol.packet.PacketWrapperImpl;
 import com.viaversion.viaversion.protocols.v26_2to26_3.packet.ClientboundPackets26_3;
+import com.viaversion.viaversion.protocols.v26_2to26_3.packet.ServerboundPackets26_3;
 import com.vdurmont.semver4j.Semver;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
@@ -46,15 +48,21 @@ import net.raphimc.viabedrock.protocol.data.enums.bedrock.ActorFlags;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.LevelEvent;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.ActorEvent;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.GameType;
+import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.ItemVersion;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.SharedTypes_Legacy_ActorDamageCause;
+import net.raphimc.viabedrock.protocol.data.enums.java.generated.PlayerActionAction;
 import net.raphimc.viabedrock.protocol.data.enums.java.generated.SoundSource;
+import net.raphimc.viabedrock.protocol.model.BedrockItem;
 import net.raphimc.viabedrock.protocol.model.BlockProperties;
+import net.raphimc.viabedrock.protocol.model.ItemEntry;
 import net.raphimc.viabedrock.protocol.model.PlayerAbilities;
 import net.raphimc.viabedrock.protocol.model.Position3f;
 import net.raphimc.viabedrock.protocol.rewriter.BlockStateRewriter;
+import net.raphimc.viabedrock.protocol.rewriter.ItemRewriter;
 import net.raphimc.viabedrock.protocol.storage.ChunkTracker;
 import net.raphimc.viabedrock.protocol.storage.EntityTracker;
 import net.raphimc.viabedrock.protocol.storage.GameSessionStorage;
+import net.raphimc.viabedrock.protocol.storage.InventoryTracker;
 import net.raphimc.viabedrock.protocol.storage.ResourcePackStorage;
 import net.raphimc.viabedrock.protocol.types.BedrockTypes;
 import net.raphimc.viabedrock.protocol.types.entitydata.EntityDataTypesBedrock;
@@ -69,6 +77,7 @@ public final class WorldSoundsTest extends UserConnectionImpl implements AutoClo
 
     private static final Position3f PLAYER_POSITION = new Position3f(-10.5F, 66F, 20.25F);
     private static final Position3f BLOCK = new Position3f(-12F, 64F, 20F);
+    private static final int PLANKS_ITEM_ID = -900;
     private final Queue<ByteBuf> packets = new ArrayDeque<>();
     private final BedrockProtocol protocol;
     private final BlockStateRewriter blocks;
@@ -89,10 +98,14 @@ public final class WorldSoundsTest extends UserConnectionImpl implements AutoClo
                 test.mobSounds();
                 test.globalSound();
             }
+            try (WorldSoundsTest test = new WorldSoundsTest(protocol, ProtocolConstants.JAVA_VERSION)) {
+                test.placementSounds();
+                test.localDestructionSounds();
+            }
             try (WorldSoundsTest test = new WorldSoundsTest(protocol, ProtocolVersion.v26_2)) {
                 test.olderClient();
             }
-            System.out.println("Mining hit, block destruction, mob and global sound tests passed");
+            System.out.println("Placement, mining hit, block destruction, mob and global sound tests passed");
         } finally {
             ToolPlatform.shutdown();
         }
@@ -166,6 +179,113 @@ public final class WorldSoundsTest extends UserConnectionImpl implements AutoClo
         this.expectDestruction(2014, BLOCK, wood);
         this.levelSound("break", BLOCK, -1, "", false, -1, null);
         this.expectSound(ClientboundPackets26_3.SOUND, "entity.item.break", SoundSource.PLAYERS);
+    }
+
+    private void placementSounds() throws Exception {
+        this.prepareBlockInteractions();
+        final int wood = this.blockId("oak_planks");
+        final int stone = this.blockId("stone");
+        final int remoteId = 35;
+        this.get(EntityTracker.class).addEntity(new Entity(this, remoteId, 3, "minecraft:player", 17, UUID.randomUUID(), EntityTypes26_3.PLAYER), false);
+
+        final Position3f placed = BLOCK.add(0, 1, 0);
+        this.levelSound("place", PLAYER_POSITION, wood, "minecraft:player", false, remoteId, placed);
+        check(this.expectSound(ClientboundPackets26_3.SOUND, "block.wood.place", SoundSource.BLOCKS).position().equals(placed),
+            "The other player's placement sound did not originate at the placed block");
+        this.levelSound("place", placed, stone, ":", false, 0, null);
+        this.expectSound(ClientboundPackets26_3.SOUND, "block.stone.place", SoundSource.BLOCKS);
+        this.levelSound("place", placed, this.blockId("grass_block"), ":", false, -1, null);
+        this.expectSound(ClientboundPackets26_3.SOUND, "block.grass.place", SoundSource.BLOCKS);
+
+        // The Java client has its own sound for each successful predicted placement.
+        this.useItemOn(BLOCK);
+        this.levelSound("place", placed, wood, "minecraft:player", false, remoteId, null);
+        this.expectSound(ClientboundPackets26_3.SOUND, "block.wood.place", SoundSource.BLOCKS);
+        this.levelSound("place", placed.add(1, 0, 0), wood, ":", false, -1, null);
+        this.expectSound(ClientboundPackets26_3.SOUND, "block.wood.place", SoundSource.BLOCKS);
+        this.levelSound("place", placed, stone, ":", false, -1, null);
+        this.expectSound(ClientboundPackets26_3.SOUND, "block.stone.place", SoundSource.BLOCKS);
+        this.levelSound("place", placed, wood, ":", false, -1, null);
+        check(this.packets.isEmpty(), "An anonymous sound echoed the local placement");
+
+        this.useItemOn(BLOCK);
+        this.levelSound("place", BLOCK, wood, "minecraft:player", false, this.player.uniqueId(), null);
+        check(this.packets.isEmpty(), "The local actor's placement emitted a second sound");
+        this.levelSound("place", BLOCK, wood, ":", false, 0, null);
+        this.expectSound(ClientboundPackets26_3.SOUND, "block.wood.place", SoundSource.BLOCKS);
+
+        this.useItemOn(BLOCK);
+        this.chunks.handleBlockChange(blockPosition(BLOCK), 0, wood);
+        this.levelSound("place", BLOCK, -1, ":", false, 0, null);
+        check(this.packets.isEmpty(), "Replacing the clicked block emitted a second sound when the server omitted the block state");
+    }
+
+    private void localDestructionSounds() throws Exception {
+        final int dirt = this.blockId("dirt");
+        final int grass = this.blockId("grass_block");
+        final BlockPosition position = blockPosition(BLOCK);
+        this.chunks.handleBlockChange(position, 0, dirt);
+        this.playerAction(PlayerActionAction.START_DESTROY_BLOCK, BLOCK);
+        this.levelEvent(LevelEvent.ParticlesCrackBlockUp, BLOCK, dirt);
+        this.expectSound(ClientboundPackets26_3.SOUND, "block.gravel.hit", SoundSource.BLOCKS);
+        this.expect(ClientboundPackets26_3.LEVEL_PARTICLES).release();
+        this.playerAction(PlayerActionAction.STOP_DESTROY_BLOCK, BLOCK);
+        this.levelSound("break", BLOCK, this.blockId("coarse_dirt"), "", false, -1, null);
+        check(this.packets.isEmpty(), "The explicit dirt break echoed the local client's sound");
+        this.levelEvent(LevelEvent.ParticlesDestroyBlock, BLOCK, dirt);
+        this.expectDestruction(2014, BLOCK, dirt);
+        this.levelEvent(LevelEvent.ParticlesCrackBlockUp, BLOCK, dirt);
+        this.expect(ClientboundPackets26_3.LEVEL_PARTICLES).release();
+
+        this.chunks.handleBlockChange(position, 0, grass);
+        this.playerAction(PlayerActionAction.START_DESTROY_BLOCK, BLOCK);
+        this.levelEvent(LevelEvent.ParticlesCrackBlockUp, BLOCK, grass);
+        this.expectSound(ClientboundPackets26_3.SOUND, "block.grass.hit", SoundSource.BLOCKS);
+        this.expect(ClientboundPackets26_3.LEVEL_PARTICLES).release();
+        this.chunks.handleBlockChange(position, 0, this.chunks.bedrockAirId());
+        this.playerAction(PlayerActionAction.STOP_DESTROY_BLOCK, BLOCK);
+        this.levelEvent(LevelEvent.ParticlesDestroyBlock, BLOCK, grass);
+        this.expectDestruction(2014, BLOCK, grass);
+        this.levelSound("break", BLOCK, grass, "", false, -1, null);
+        check(this.packets.isEmpty(), "The grass break echoed the local sound after an early block update");
+
+        this.chunks.handleBlockChange(position, 0, grass);
+        this.levelEvent(LevelEvent.ParticlesDestroyBlock, BLOCK, grass);
+        this.expectDestruction(2001, BLOCK, grass);
+        this.player.setGameType(GameType.Creative);
+        this.playerAction(PlayerActionAction.START_DESTROY_BLOCK, BLOCK);
+        this.levelEvent(LevelEvent.ParticlesDestroyBlock, BLOCK, grass);
+        this.expectDestruction(2014, BLOCK, grass);
+    }
+
+    private void prepareBlockInteractions() {
+        this.chunks = new ChunkTracker(this, Dimension.OVERWORLD);
+        final BlockPosition position = blockPosition(BLOCK);
+        this.chunks.createChunk(position.x() >> 4, position.z() >> 4, 0);
+        this.put(new ItemRewriter(this, new ItemEntry[]{new ItemEntry("minecraft:oak_planks", PLANKS_ITEM_ID, false, ItemVersion.None, null)}));
+        final BedrockItem held = new BedrockItem(PLANKS_ITEM_ID, (short) 0, (byte) 8);
+        held.setBlockRuntimeId(this.blockId("oak_planks"));
+        this.get(InventoryTracker.class).getInventoryContainer().setItem(0, held);
+    }
+
+    private void useItemOn(final Position3f position) throws Exception {
+        final ByteBuf packet = Unpooled.buffer().writeByte(0); // Main hand.
+        Types.BLOCK_POSITION1_14.write(packet, blockPosition(position));
+        packet.writeByte(1).writeFloat(0.5F).writeFloat(1).writeFloat(0.5F).writeBoolean(false).writeBoolean(false).writeByte(1);
+        this.receive(Direction.SERVERBOUND, ServerboundPackets26_3.USE_ITEM_ON, packet);
+        this.expect(ClientboundPackets26_3.BLOCK_CHANGED_ACK).release();
+    }
+
+    private void playerAction(final PlayerActionAction action, final Position3f position) throws Exception {
+        final ByteBuf packet = Unpooled.buffer();
+        Types.VAR_INT.write(packet, action.ordinal());
+        Types.BLOCK_POSITION1_14.write(packet, blockPosition(position));
+        packet.writeByte(1).writeByte(1); // Upward face and prediction sequence.
+        this.receive(Direction.SERVERBOUND, ServerboundPackets26_3.PLAYER_ACTION, packet);
+        if (action == PlayerActionAction.STOP_DESTROY_BLOCK) {
+            this.expect(ClientboundPackets26_3.BLOCK_UPDATE).release();
+        }
+        this.expect(ClientboundPackets26_3.BLOCK_CHANGED_ACK).release();
     }
 
     private void mobSounds() throws Exception {
@@ -254,10 +374,15 @@ public final class WorldSoundsTest extends UserConnectionImpl implements AutoClo
     }
 
     private void receive(final ClientboundBedrockPackets type, final ByteBuf input) throws Exception {
+        this.receive(Direction.CLIENTBOUND, type, input);
+    }
+
+    private void receive(final Direction direction, final PacketType type, final ByteBuf input) throws Exception {
         try {
             final PacketWrapperImpl wrapper = new PacketWrapperImpl(type, input, this);
-            this.protocol.transform(Direction.CLIENTBOUND, State.PLAY, wrapper);
+            this.protocol.transform(direction, State.PLAY, wrapper);
             if (!wrapper.isCancelled()) {
+                check(direction == Direction.CLIENTBOUND, "The proxy did not consume the Java block action");
                 final ByteBuf packet = Unpooled.buffer();
                 try {
                     wrapper.writeToBuffer(packet);
@@ -295,11 +420,15 @@ public final class WorldSoundsTest extends UserConnectionImpl implements AutoClo
         final ByteBuf packet = this.expect(ClientboundPackets26_3.LEVEL_EVENT);
         try {
             final int actualEvent = packet.readInt();
-            check(actualEvent == event && Types.BLOCK_POSITION1_14.read(packet).equals(new BlockPosition((int) position.x(), (int) position.y(), (int) position.z()))
+            check(actualEvent == event && Types.BLOCK_POSITION1_14.read(packet).equals(blockPosition(position))
                 && packet.readInt() == this.blocks.javaId(state), "Incorrect Java block destruction event " + actualEvent);
         } finally {
             packet.release();
         }
+    }
+
+    private static BlockPosition blockPosition(final Position3f position) {
+        return new BlockPosition((int) Math.floor(position.x()), (int) Math.floor(position.y()), (int) Math.floor(position.z()));
     }
 
     private ByteBuf expect(final ClientboundPackets26_3 type) {
@@ -327,6 +456,11 @@ public final class WorldSoundsTest extends UserConnectionImpl implements AutoClo
     @Override
     public void sendRawPacket(final ByteBuf packet) {
         this.packets.add(packet);
+    }
+
+    @Override
+    public void sendRawPacketToServer(final ByteBuf packet) {
+        packet.release();
     }
 
     @Override

@@ -76,6 +76,13 @@ public class BedrockProtocol extends StatelessTransitionProtocol<ClientboundBedr
         ClientboundBedrockPackets.START_GAME
     );
 
+    private static final EnumSet<ClientboundBedrockPackets> UNUSED_WORLD_SYNC_PACKETS = EnumSet.of(
+        ClientboundBedrockPackets.SYNC_WORLD_CLOCKS,
+        ClientboundBedrockPackets.JIGSAW_STRUCTURE_DATA,
+        ClientboundBedrockPackets.VOXEL_SHAPES,
+        ClientboundBedrockPackets.CAMERA_SPLINE
+    );
+
     static {
         BEFORE_PLAY_STATE_WHITELIST.addAll(LOGIN_STATE_WHITELIST);
     }
@@ -141,6 +148,7 @@ public class BedrockProtocol extends StatelessTransitionProtocol<ClientboundBedr
     public void init(final UserConnection user) {
         user.put(new ClientSettingsStorage("en_us", 12, 0, true, (short) 127, 1, false, true, 0));
         user.put(new GameSessionStorage(user));
+        user.put(new InitialPlayPackets(user));
         user.put(new ResourcePackDownloadTracker());
         user.put(new BlobCache(user));
         user.put(new PacketSyncStorage(user));
@@ -178,7 +186,13 @@ public class BedrockProtocol extends StatelessTransitionProtocol<ClientboundBedr
                 wrapper.user().getProtocolInfo().setServerState(State.CONFIGURATION);
                 serverState = State.CONFIGURATION;
             }
+            if (wrapper.user().get(InitialPlayPackets.class).defer(packet, serverState, wrapper)) {
+                throw CancelException.generate();
+            }
             if (serverState != State.PLAY && !BEFORE_PLAY_STATE_WHITELIST.contains(packet)) { // Bedrock client ignores most packets before receiving the START_GAME packet
+                if (UNUSED_WORLD_SYNC_PACKETS.contains(packet)) {
+                    throw CancelException.generate();
+                }
                 ViaBedrock.getPlatform().getLogger().log(Level.WARNING, "Received packet " + packet + " outside PLAY state. Ignoring it.");
                 throw CancelException.generate();
             }

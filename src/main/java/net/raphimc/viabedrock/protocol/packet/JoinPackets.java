@@ -469,6 +469,9 @@ public final class JoinPackets {
                     itemDefinitions.addFromNetworkTag(itemEntry.identifier(), itemEntry.componentData());
                 }
             }
+            if (itemEntries.length > 0) {
+                wrapper.user().get(InitialPlayPackets.class).sendInventoryPackets();
+            }
         });
         protocol.registerClientboundTransition(ClientboundBedrockPackets.AVAILABLE_ENTITY_IDENTIFIERS,
             State.CONFIGURATION, (PacketHandler) PacketWrapper::cancel, // Bedrock client ignores entity identifiers before start game
@@ -634,6 +637,8 @@ public final class JoinPackets {
         final PacketWrapper setTime = PacketWrapper.create(ClientboundBedrockPackets.SET_TIME, user);
         setTime.write(BedrockTypes.VAR_INT, joinGameStorage.currentTime()); // time of day
         setTime.send(BedrockProtocol.class, false);
+
+        user.get(InitialPlayPackets.class).sendWorldPackets();
     }
 
     private JoinPackets() {

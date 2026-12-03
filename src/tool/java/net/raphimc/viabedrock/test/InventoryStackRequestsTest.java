@@ -218,6 +218,7 @@ public final class InventoryStackRequestsTest extends UserConnectionImpl impleme
         return new ItemEntry[]{
             itemEntry("diamond", BEDROCK_DIAMOND), itemEntry("emerald", BEDROCK_EMERALD), itemEntry("oak_planks", BEDROCK_PLANKS),
             itemEntry("spruce_planks", BEDROCK_SPRUCE_PLANKS),
+            itemEntry("wool", 792), itemEntry("log", 794),
             itemEntry("stick", BEDROCK_STICK), itemEntry("bucket", BEDROCK_BUCKET), itemEntry("crafting_table", BEDROCK_CRAFTING_TABLE),
             itemEntry("wooden_pickaxe", BEDROCK_WOODEN_PICKAXE)
         };
@@ -382,8 +383,9 @@ public final class InventoryStackRequestsTest extends UserConnectionImpl impleme
         writeSlotItem(transaction, BEDROCK_DIAMOND, 2, 61, 0);
         writeSlotItem(transaction, BEDROCK_DIAMOND, 3, 62, 0);
         this.receive(Direction.CLIENTBOUND, ClientboundBedrockPackets.INVENTORY_TRANSACTION, transaction);
-        this.unlockRecipes(UnlockedRecipesPacketPayload_PacketType.InitiallyUnlockedRecipes, "sticks");
+        this.unlockRecipes(UnlockedRecipesPacketPayload_PacketType.InitiallyUnlockedRecipes, "sticks", "legacy_block_recipe");
         this.sendRecipes();
+        this.sendLegacyBlockRecipe();
         check(this.sentToJava.isEmpty() && playerList.containsPlayer(listEntry), "Play packets were processed during configuration");
         check(this.inventory.getInventoryContainer().getItem(9).isEmpty(), "Inventory changed before START_GAME");
 
@@ -402,6 +404,7 @@ public final class InventoryStackRequestsTest extends UserConnectionImpl impleme
         this.expectInventorySlot(9, 2);
         check(this.expectContent(0)[9].amount() == 3, "The early inventory transaction was discarded");
         this.expectRecipeBook(0, 77);
+        this.expectLegacyBlockRecipe();
         this.expectInventorySlot(9, 4);
         check(this.inventory.getInventoryContainer().getItem(9).netId() == 63, "The inventory did not retain the last server stack ID");
         final BedrockItem[] ingredients = BedrockItem.emptyArray(9);
@@ -927,6 +930,41 @@ public final class InventoryStackRequestsTest extends UserConnectionImpl impleme
         writeRecipeEnd(packet, false, 78);
         packet.writeZero(9).writeBoolean(true); // Other recipe lists and clear flag.
         this.receive(Direction.CLIENTBOUND, ClientboundBedrockPackets.CRAFTING_DATA, packet);
+    }
+
+    private void sendLegacyBlockRecipe() throws Exception {
+        final ByteBuf packet = Unpooled.buffer().writeByte(0).writeByte(1); // One shapeless recipe.
+        BedrockTypes.STRING.write(packet, "legacy_block_recipe");
+        packet.writeByte(2);
+        writeRecipeIngredient(packet, "minecraft:wool", 14);
+        writeRecipeIngredient(packet, "minecraft:log", 1);
+        packet.writeByte(1);
+        writeRecipeItem(packet, BEDROCK_STICK, 1);
+        writeRecipeEnd(packet, false, 81);
+        packet.writeZero(9).writeBoolean(false); // Keep the recipes already received.
+        this.receive(Direction.CLIENTBOUND, ClientboundBedrockPackets.CRAFTING_DATA, packet);
+    }
+
+    private static void writeRecipeIngredient(final ByteBuf packet, final String identifier, final int data) {
+        packet.writeByte(1);
+        BedrockTypes.STRING.write(packet, "name");
+        BedrockTypes.STRING.write(packet, identifier);
+        BedrockTypes.VAR_INT.write(packet, data);
+        BedrockTypes.VAR_INT.write(packet, 1);
+    }
+
+    private void expectLegacyBlockRecipe() {
+        final ByteBuf packet = this.expectJava(ClientboundPackets26_3.RECIPE_BOOK_ADD);
+        try {
+            check(Types.VAR_INT.read(packet) == 1 && Types.VAR_INT.read(packet) == 81 && Types.VAR_INT.read(packet) == 0 && Types.VAR_INT.read(packet) == 2,
+                "Missing shapeless recipe with legacy ingredients");
+            for (String identifier : List.of("minecraft:red_wool", "minecraft:spruce_log")) {
+                check(Types.VAR_INT.read(packet) == 4 && Types.VAR_INT.read(packet) == hashed(identifier, 1).identifier(),
+                    "Legacy recipe ingredient did not upgrade to " + identifier);
+            }
+        } finally {
+            packet.release();
+        }
     }
 
     private static void writeShapedRecipe(final ByteBuf packet, final String name, final int item, final int count, final int networkId, final String... rows) {

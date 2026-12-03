@@ -100,6 +100,7 @@ public final class WorldSoundsTest extends UserConnectionImpl implements AutoClo
 
     private static final Position3f PLAYER_POSITION = new Position3f(-10.5F, 66F, 20.25F);
     private static final Position3f BLOCK = new Position3f(-12F, 64F, 20F);
+    private static final int BED_ITEM_ID = 421;
     private static final int OAK_DOOR_ITEM_ID = 362;
     private static final int CHERRY_DOOR_ITEM_ID = -531;
     private static final int PLANKS_ITEM_ID = -900;
@@ -139,6 +140,9 @@ public final class WorldSoundsTest extends UserConnectionImpl implements AutoClo
             }
             try (WorldSoundsTest test = new WorldSoundsTest(protocol, ProtocolConstants.JAVA_VERSION)) {
                 test.placeDoor("cherry_door", CHERRY_DOOR_ITEM_ID, "cherry_door", "cherry_planks");
+            }
+            try (WorldSoundsTest test = new WorldSoundsTest(protocol, ProtocolConstants.JAVA_VERSION)) {
+                test.placeBed();
             }
             try (WorldSoundsTest test = new WorldSoundsTest(protocol, ProtocolConstants.JAVA_VERSION)) {
                 test.weather();
@@ -314,7 +318,7 @@ public final class WorldSoundsTest extends UserConnectionImpl implements AutoClo
         final BlockPosition upper = blockPosition(BLOCK.add(0, 2, 0));
         final int supportStateId = this.blockId(supportBlock);
         this.chunks.handleBlockChange(support, 0, supportStateId);
-        this.updateDoorStack(doorItemId, javaDoor, 3, 41);
+        this.updateHotbarStack(doorItemId, javaDoor, 3, 41);
 
         this.useItemOn(support, 0, 4);
         this.expectDoorPlacementTransaction(support, supportStateId, doorItemId, 3, 41);
@@ -332,7 +336,7 @@ public final class WorldSoundsTest extends UserConnectionImpl implements AutoClo
         this.chunks.tick();
         this.expectBlockAcknowledgement(5);
 
-        this.updateDoorStack(doorItemId, javaDoor, 2, 42);
+        this.updateHotbarStack(doorItemId, javaDoor, 2, 42);
         // The existing door must not confirm a second placement at the same position.
         this.useItemOn(support, 0, 6);
         this.expectDoorPlacementTransaction(support, supportStateId, doorItemId, 2, 42);
@@ -342,6 +346,33 @@ public final class WorldSoundsTest extends UserConnectionImpl implements AutoClo
         this.chunks.tick();
         this.expectBlockAcknowledgement(6);
         check(this.packets.isEmpty(), "Unexpected Java packets remained after the door placement");
+    }
+
+    private void placeBed() throws Exception {
+        this.prepareBlockInteractions(new ItemEntry("minecraft:bed", BED_ITEM_ID, false, ItemVersion.None, null));
+        this.get(GameSessionStorage.class).setInventoryServerAuthoritative(true);
+        final BlockPosition support = blockPosition(BLOCK);
+        final BlockPosition foot = support.getRelative(BlockFace.TOP);
+        final BlockPosition head = foot.getRelative(BlockFace.SOUTH);
+        final int planks = this.blockId("oak_planks");
+        this.chunks.handleBlockChange(support, 0, planks);
+        this.chunks.handleBlockChange(support.getRelative(BlockFace.SOUTH), 0, planks);
+        this.updateHotbarStack(BED_ITEM_ID, "white_bed", 1, 41);
+
+        this.useItemOn(support, 0, 1);
+        this.chunks.tick();
+        check(this.packets.isEmpty(), "Java received a bed placement acknowledgement before the Bedrock block updates");
+
+        final int footState = this.blocks.bedrockId(BlockState.fromString("minecraft:bed[direction=0,head_piece_bit=0,occupied_bit=0]"));
+        this.updateBlock(foot, footState, this.blocks.javaId(footState));
+        this.chunks.tick();
+        check(this.packets.isEmpty(), "Java acknowledged the bed placement before the head arrived");
+
+        final int headState = this.blocks.bedrockId(BlockState.fromString("minecraft:bed[direction=0,head_piece_bit=1,occupied_bit=0]"));
+        this.updateBlock(head, headState, this.blocks.javaId(headState));
+        this.chunks.tick();
+        this.expectBlockAcknowledgement(1);
+        check(this.packets.isEmpty(), "Unexpected Java packets remained after the bed placement");
     }
 
     private void expectDoorPlacementTransaction(final BlockPosition support, final int supportStateId, final int doorItemId, final int count, final int stackId) {
@@ -394,21 +425,21 @@ public final class WorldSoundsTest extends UserConnectionImpl implements AutoClo
         }
     }
 
-    private void updateDoorStack(final int doorItemId, final String javaDoor, final int count, final int stackId) throws Exception {
+    private void updateHotbarStack(final int bedrockItemId, final String javaItem, final int count, final int stackId) throws Exception {
         final ByteBuf packet = Unpooled.buffer();
         BedrockTypes.UNSIGNED_VAR_INT.write(packet, ContainerID.CONTAINER_ID_INVENTORY.getValue());
         packet.writeByte(0).writeBoolean(false).writeBoolean(false); // Hotbar slot and absent optional container data.
-        packet.writeShortLE(doorItemId).writeShortLE(count).writeByte(0).writeBoolean(true);
+        packet.writeShortLE(bedrockItemId).writeShortLE(count).writeByte(0).writeBoolean(true);
         BedrockTypes.VAR_INT.write(packet, stackId);
         packet.writeByte(0).writeByte(0); // No block runtime ID or item user data.
         this.receive(ClientboundBedrockPackets.INVENTORY_SLOT, packet);
         final ByteBuf updated = this.expect(ClientboundPackets26_3.CONTAINER_SET_SLOT);
         try {
             check(Types.VAR_INT.readPrimitive(updated) == 0 && Types.VAR_INT.readPrimitive(updated) == 0 && updated.readShort() == 36,
-                "The door stack update did not target Java's first hotbar slot");
+                "The stack update did not target Java's first hotbar slot");
             final Item item = VersionedTypes.V26_3.item.read(updated);
-            check(item.identifier() == BedrockProtocol.MAPPINGS.getJavaItems().get("minecraft:" + javaDoor) && item.amount() == count && !updated.isReadable(),
-                "Java received an incorrect door stack after the Bedrock slot update");
+            check(item.identifier() == BedrockProtocol.MAPPINGS.getJavaItems().get("minecraft:" + javaItem) && item.amount() == count && !updated.isReadable(),
+                "Java received an incorrect item stack after the Bedrock slot update");
         } finally {
             updated.release();
         }

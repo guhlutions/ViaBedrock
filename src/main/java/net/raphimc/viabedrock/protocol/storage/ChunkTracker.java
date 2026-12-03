@@ -201,48 +201,60 @@ public class ChunkTracker extends StoredObject {
         }
     }
 
-    public void awaitBlockPlacement(final int sequence, final BlockPosition clicked, final BlockPosition adjacent, final int heldBlockState, final String doorId) {
+    public void awaitBlockPlacement(final int sequence, final BlockPosition clicked, final BlockPosition adjacent, final int heldBlockState) {
         // A placement can replace the clicked block or use the space next to the clicked face.
-        final PlacementPosition clickedCandidate = this.placementPosition(clicked, doorId);
-        final PlacementPosition adjacentCandidate = this.placementPosition(adjacent, doorId);
-        if (clickedCandidate == null && adjacentCandidate == null) {
-            this.acknowledgeBlockChange(sequence);
-            return;
-        }
-        final String expectedBlock = heldBlockState != 0 && doorId == null ? this.javaBlockIdentifier(heldBlockState) : null;
-        this.blockPlacements.addLast(new BlockPlacement(sequence, clickedCandidate, adjacentCandidate, expectedBlock, doorId, System.nanoTime()));
-    }
-
-    private PlacementPosition placementPosition(final BlockPosition position, final String doorId) {
-        return doorId != null && this.hasDoor(position, doorId) ? null : new PlacementPosition(position, this.getBlockState(position));
+        final PlacementPosition clickedCandidate = new PlacementPosition(clicked, this.getBlockState(clicked));
+        final PlacementPosition adjacentCandidate = new PlacementPosition(adjacent, this.getBlockState(adjacent));
+        final BlockState heldBlock = heldBlockState != 0 ? this.javaBlockState(heldBlockState) : null;
+        final String expectedBlock = heldBlock != null ? heldBlock.namespacedIdentifier() : null;
+        this.blockPlacements.addLast(new BlockPlacement(sequence, clickedCandidate, adjacentCandidate, expectedBlock, System.nanoTime()));
     }
 
     private boolean hasConfirmedPlacement(final PlacementPosition candidate, final BlockPlacement placement) {
-        if (candidate == null) {
-            return false;
-        }
-        if (placement.doorId() != null) {
-            return this.hasDoor(candidate.position, placement.doorId());
-        }
         final int state = this.getBlockState(candidate.position);
-        return state != candidate.originalState && state != this.bedrockAirId()
-            && (placement.expectedBlock() == null || placement.expectedBlock().equals(this.javaBlockIdentifier(state)));
-    }
-
-    private String javaBlockIdentifier(final int bedrockStateId) {
-        final int javaStateId = this.user().get(BlockStateRewriter.class).javaId(bedrockStateId);
-        final BlockState state = BedrockProtocol.MAPPINGS.getJavaBlockStates().inverse().get(javaStateId);
-        return state != null ? state.namespacedIdentifier() : null;
-    }
-
-    private boolean hasDoor(final BlockPosition lowerPosition, final String doorId) {
-        final BlockStateRewriter blocks = this.user().get(BlockStateRewriter.class);
-        final BlockState lower = blocks.blockState(this.getBlockState(lowerPosition));
-        if (lower == null || !doorId.equals(lower.namespacedIdentifier()) || !"0".equals(lower.properties().get("upper_block_bit"))) {
+        if (state == candidate.originalState || state == this.bedrockAirId()) {
             return false;
         }
-        final BlockState upper = blocks.blockState(this.getBlockState(lowerPosition.getRelative(BlockFace.TOP)));
-        return upper != null && doorId.equals(upper.namespacedIdentifier()) && "1".equals(upper.properties().get("upper_block_bit"));
+        final BlockState block = this.javaBlockState(state);
+        if (block == null || (placement.expectedBlock() != null && !placement.expectedBlock().equals(block.namespacedIdentifier()))) {
+            return false;
+        }
+
+        // Acknowledge a block that spans multiple positions once its matching part has arrived.
+        final String half = block.properties().get("half");
+        if ("lower".equals(half)) {
+            return this.hasMatchingPart(candidate.position.getRelative(BlockFace.TOP), block, "half", "upper");
+        }
+        if ("upper".equals(half)) {
+            return this.hasMatchingPart(candidate.position.getRelative(BlockFace.BOTTOM), block, "half", "lower");
+        }
+
+        final String part = block.properties().get("part");
+        if ("foot".equals(part) || "head".equals(part)) {
+            final BlockFace facing = switch (block.properties().getOrDefault("facing", "")) {
+                case "north" -> BlockFace.NORTH;
+                case "east" -> BlockFace.EAST;
+                case "south" -> BlockFace.SOUTH;
+                case "west" -> BlockFace.WEST;
+                default -> null;
+            };
+            if (facing == null) {
+                return false;
+            }
+            final boolean foot = "foot".equals(part);
+            return this.hasMatchingPart(candidate.position.getRelative(foot ? facing : facing.opposite()), block, "part", foot ? "head" : "foot");
+        }
+        return true;
+    }
+
+    private BlockState javaBlockState(final int bedrockStateId) {
+        final int javaStateId = this.user().get(BlockStateRewriter.class).javaId(bedrockStateId);
+        return BedrockProtocol.MAPPINGS.getJavaBlockStates().inverse().get(javaStateId);
+    }
+
+    private boolean hasMatchingPart(final BlockPosition position, final BlockState block, final String property, final String expectedPart) {
+        final BlockState other = this.javaBlockState(this.getBlockState(position));
+        return other != null && block.namespacedIdentifier().equals(other.namespacedIdentifier()) && expectedPart.equals(other.properties().get(property));
     }
 
     private void acknowledgeBlockPlacements() {
@@ -261,8 +273,8 @@ public class ChunkTracker extends StoredObject {
                 // A rapidly placed block can be the support for the next placement.
                 final int confirmedState = this.getBlockState(confirmed.position);
                 for (BlockPlacement pending : this.blockPlacements) {
-                    PlacementPosition.updateOriginalState(pending.clicked(), confirmed.position, confirmedState);
-                    PlacementPosition.updateOriginalState(pending.adjacent(), confirmed.position, confirmedState);
+                    pending.clicked().updateOriginalState(confirmed.position, confirmedState);
+                    pending.adjacent().updateOriginalState(confirmed.position, confirmedState);
                 }
             }
         }
@@ -900,14 +912,14 @@ public class ChunkTracker extends StoredObject {
             this.originalState = originalState;
         }
 
-        private static void updateOriginalState(final PlacementPosition candidate, final BlockPosition position, final int state) {
-            if (candidate != null && candidate.position.equals(position)) {
-                candidate.originalState = state;
+        private void updateOriginalState(final BlockPosition position, final int state) {
+            if (this.position.equals(position)) {
+                this.originalState = state;
             }
         }
     }
 
-    private record BlockPlacement(int sequence, PlacementPosition clicked, PlacementPosition adjacent, String expectedBlock, String doorId, long time) {
+    private record BlockPlacement(int sequence, PlacementPosition clicked, PlacementPosition adjacent, String expectedBlock, long time) {
     }
 
     private record SubChunkPosition(int chunkX, int subChunkY, int chunkZ) {

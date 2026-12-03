@@ -58,7 +58,6 @@ import net.raphimc.viabedrock.protocol.storage.InventoryTracker;
 import net.raphimc.viabedrock.protocol.types.BedrockTypes;
 
 import java.util.List;
-import java.util.Set;
 import java.util.logging.Level;
 
 public final class InteractionPackets {
@@ -214,14 +213,9 @@ public final class InteractionPackets {
             final BlockPosition adjacent = position.getRelative(face);
             final BlockPosition resultPosition = insideBlock ? position : adjacent;
             final String itemIdentifier = wrapper.user().get(ItemRewriter.class).getItems().inverse().get(heldItem.identifier());
-            final boolean door = BedrockProtocol.MAPPINGS.getBedrockItemTags().getOrDefault(itemIdentifier, Set.of()).contains("minecraft:door");
-            final boolean blockItem = heldItem.blockRuntimeId() != 0 || BedrockProtocol.MAPPINGS.getBedrockBlockItems().contains(itemIdentifier);
-            if (door || (!heldItem.isEmpty() && blockItem && clientPlayer.abilities().getBooleanValue(AbilitiesIndex.Build))) {
-                chunkTracker.awaitBlockPlacement(sequence, position, adjacent, heldItem.blockRuntimeId(), door ? itemIdentifier : null);
-            } else {
-                chunkTracker.acknowledgeBlockChange(sequence);
-            }
             if (!heldItem.isEmpty() && clientPlayer.abilities().getBooleanValue(AbilitiesIndex.Build)) {
+                // Placeable items such as beds and signs can have no block runtime ID.
+                chunkTracker.awaitBlockPlacement(sequence, position, adjacent, heldItem.blockRuntimeId());
                 final BlockStateRewriter blocks = wrapper.user().get(BlockStateRewriter.class);
                 String soundGroup = heldItem.blockRuntimeId() != 0 ? blocks.soundGroup(heldItem.blockRuntimeId()) : null;
                 if (soundGroup == null) {
@@ -231,6 +225,8 @@ public final class InteractionPackets {
                     // A placement may replace the clicked block or use the space next to that face.
                     chunkTracker.recordLocalPlacement(position, adjacent, soundGroup);
                 }
+            } else {
+                chunkTracker.acknowledgeBlockChange(sequence);
             }
 
             // The bedrock client will send a start item use on action to the server first.

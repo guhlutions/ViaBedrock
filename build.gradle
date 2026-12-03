@@ -145,3 +145,5 @@ registerToolTask("sortJson", "net.raphimc.viabedrock.tool.JsonSorter",
     "Sorts data asset json files in place. Options: --file (required), --deep")
 registerToolTask("convertResourcePack", "net.raphimc.viabedrock.test.ResourcePackConverterTest",
     "Converts a bedrock .mcpack to a java resource pack. Options: --input (required), --output")
+registerToolTask("testInventoryStackRequests", "net.raphimc.viabedrock.test.InventoryStackRequestsTest",
+    "Tests Java inventory clicks and Bedrock stack request replies without connecting to a server")

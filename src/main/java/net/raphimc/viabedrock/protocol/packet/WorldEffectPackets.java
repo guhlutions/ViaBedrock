@@ -24,6 +24,7 @@ import com.viaversion.viaversion.api.minecraft.BlockPosition;
 import com.viaversion.viaversion.api.minecraft.Holder;
 import com.viaversion.viaversion.api.minecraft.Particle;
 import com.viaversion.viaversion.api.protocol.packet.PacketWrapper;
+import com.viaversion.viaversion.api.protocol.version.ProtocolVersion;
 import com.viaversion.viaversion.api.type.Types;
 import com.viaversion.viaversion.api.type.types.version.VersionedTypes;
 import com.viaversion.viaversion.protocols.v26_2to26_3.packet.ClientboundPackets26_3;
@@ -41,6 +42,7 @@ import net.raphimc.viabedrock.protocol.ClientboundBedrockPackets;
 import net.raphimc.viabedrock.protocol.data.BedrockMappingData;
 import net.raphimc.viabedrock.protocol.data.enums.Dimension;
 import net.raphimc.viabedrock.protocol.data.enums.Direction;
+import net.raphimc.viabedrock.protocol.data.enums.bedrock.ActorFlags;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.LevelEvent;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.NoteBlockInstrument;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.ParticleType;
@@ -199,16 +201,20 @@ public final class WorldEffectPackets {
                 wrapper.cancel();
                 return;
             }
-            final Position3f position = wrapper.read(BedrockTypes.POSITION_3F); // position
+            final Position3f eventPosition = wrapper.read(BedrockTypes.POSITION_3F); // position
             final int data = wrapper.read(BedrockTypes.VAR_INT); // data
             final String entityIdentifier = wrapper.read(BedrockTypes.STRING); // entity identifier
             final boolean isBabyMob = wrapper.read(Types.BOOLEAN); // is baby mob
             final boolean isGlobal = wrapper.read(Types.BOOLEAN); // is global sound
-            wrapper.read(BedrockTypes.LONG_LE); // entity unique id
-            wrapper.read(BedrockTypes.OPTIONAL_POSITION_3F); // fire at position
+            final long entityUniqueId = wrapper.read(BedrockTypes.LONG_LE);
+            final Position3f fireAt = wrapper.read(BedrockTypes.OPTIONAL_POSITION_3F);
 
-            final boolean globalSound = isGlobal || Float.isNaN(position.x()) || Float.isNaN(position.y()) || Float.isNaN(position.z());
+            final UserConnection user = wrapper.user();
+            final EntityTracker entityTracker = user.get(EntityTracker.class);
+            final Entity entity = entityUniqueId != -1 && entityTracker != null ? entityTracker.getEntityByUid(entityUniqueId) : null;
+            final Position3f position = fireAt != null ? fireAt : eventPosition;
             final SoundDefinitions.ConfiguredSound configuredSound;
+            final boolean entitySound;
             switch (soundEvent) {
                 case "record.null" -> {
                     wrapper.setPacketType(ClientboundPackets26_3.STOP_SOUND);
@@ -222,24 +228,20 @@ public final class WorldEffectPackets {
                     final int key = data & 0xFF;
                     final float pitch = (float) Math.pow(2D, (double) (key - 12) / 12);
                     configuredSound = new SoundDefinitions.ConfiguredSound(noteBlockSound, 1F, 1F, pitch, pitch);
+                    entitySound = false;
                 }
                 case "place" -> {
                     // TODO: Mixin in VFP and a setting, Block place sounds are sent by the server
                     wrapper.cancel();
                     return;
                 }
-                // TODO: I suspect block break sounds are sent by the server as well
                 default -> {
-                    configuredSound = tryFindSound(wrapper.user(), soundEvent, data, entityIdentifier, isBabyMob);
-                    if (configuredSound == null) { // Fallback for some special handled sounds
-                        /*switch (soundEvent) {
-                         *     case AmbientBaby, MobWarningBaby, HurtBaby, DeathBaby, StepBaby -> {
-                         *         final SharedTypes_Legacy_LevelSoundEvent soundEventAdult = EnumUtil.getEnumConstantOrNull(SharedTypes_Legacy_LevelSoundEvent.class, soundEvent.name().replace("Baby", ""));
-                         *         configuredSound = tryFindSound(wrapper.user(), soundEventAdult, data, entityIdentifier, true);
-                         *     }
-                         *     case AmbientInWater, AmbientInAir -> configuredSound = tryFindSound(wrapper.user(), SharedTypes_Legacy_LevelSoundEvent.Ambient, data, entityIdentifier, isBabyMob);
-                         * }*/
-                    }
+                    final String entityType = entityIdentifier.isEmpty() || entityIdentifier.equals(":")
+                        ? (entity != null ? entity.type() : null) : Key.namespaced(entityIdentifier);
+                    final boolean baby = isBabyMob || entity != null && entity.entityFlags().contains(ActorFlags.BABY);
+                    final SoundDefinitions.ConfiguredSound mobSound = entityType != null ? findEntitySound(soundEvent, entityType, baby) : null;
+                    entitySound = mobSound != null;
+                    configuredSound = entitySound ? mobSound : findWorldSound(user, soundEvent, data, position);
                     if (configuredSound == null) {
                         if (LEVEL_SOUND_DEBUG_LOG) {
                             ViaBedrock.getPlatform().getLogger().log(Level.WARNING, "Missing level sound event mapping for " + soundEvent + " with entity identifier '" + entityIdentifier + "' and data " + data);
@@ -256,14 +258,22 @@ public final class WorldEffectPackets {
                 return;
             }
 
-            wrapper.write(Types.SOUND_EVENT, Holder.of(javaSound.id())); // sound id
-            wrapper.write(Types.VAR_INT, javaSound.category().ordinal()); // category
-            wrapper.write(Types.INT, (int) (position.x() * 8F)); // x
-            wrapper.write(Types.INT, (int) (position.y() * 8F)); // y
-            wrapper.write(Types.INT, (int) (position.z() * 8F)); // z
-            wrapper.write(Types.FLOAT, globalSound ? Integer.MAX_VALUE : MathUtil.randomFloatInclusive(configuredSound.minVolume(), configuredSound.maxVolume())); // volume
-            wrapper.write(Types.FLOAT, MathUtil.randomFloatInclusive(configuredSound.minPitch(), configuredSound.maxPitch())); // pitch
-            wrapper.write(Types.LONG, ThreadLocalRandom.current().nextLong()); // seed
+            final boolean deathSound = soundEvent.equals("death") || soundEvent.startsWith("death.");
+            if (!isGlobal && fireAt == null && entitySound && entity != null && !deathSound) {
+                wrapper.setPacketType(ClientboundPackets26_3.SOUND_ENTITY);
+                wrapper.write(Types.SOUND_EVENT, Holder.of(javaSound.id()));
+                wrapper.write(Types.VAR_INT, javaSound.category().ordinal());
+                wrapper.write(Types.VAR_INT, entity.javaId());
+                writeSoundVolumeAndPitch(wrapper, configuredSound);
+            } else {
+                final Entity listener = entityTracker != null ? entityTracker.getClientPlayer() : null;
+                final Position3f source = isGlobal || !isFinite(position) ? (listener != null ? listener.position() : null) : position;
+                if (source == null || !isFinite(source)) {
+                    wrapper.cancel();
+                    return;
+                }
+                writePositionalSound(wrapper, javaSound, source, configuredSound);
+            }
         });
         protocol.registerClientbound(ClientboundBedrockPackets.LEVEL_EVENT, ClientboundPackets26_3.LEVEL_EVENT, wrapper -> {
             final int rawLevelEvent = wrapper.read(BedrockTypes.VAR_INT); // event id
@@ -386,7 +396,8 @@ public final class WorldEffectPackets {
                     wrapper.user().get(BreakingTracker.class).stopCracking(new Position3f(MathUtil.floor(position.x()), MathUtil.floor(position.y()), MathUtil.floor(position.z())));
                 }
                 default -> {
-                    BedrockMappingData.LevelEventMapping levelEventMapping = BedrockProtocol.MAPPINGS.getBedrockToJavaLevelEvents().get(levelEvent);
+                    final var levelEvents = BedrockProtocol.MAPPINGS.getBedrockToJavaLevelEvents();
+                    BedrockMappingData.LevelEventMapping levelEventMapping = levelEvents.get(levelEvent);
                     if (levelEventMapping instanceof BedrockMappingData.JavaSoundLevelEvent javaSoundLevelEvent) {
                         if (data == 0) {
                             levelEventMapping = javaSoundLevelEvent.levelEvent();
@@ -394,9 +405,29 @@ public final class WorldEffectPackets {
                             levelEventMapping = javaSoundLevelEvent.sound();
                         }
                     }
+                    if (levelEvent == LevelEvent.ParticlesDestroyBlock || levelEvent == LevelEvent.ParticlesDestroyBlockNoSound) {
+                        final BlockPosition blockPosition = blockPosition(position);
+                        final BlockStateRewriter blocks = wrapper.user().get(BlockStateRewriter.class);
+                        final int javaBlockState = blocks.javaId(data);
+                        if (javaBlockState == -1) {
+                            ViaBedrock.getPlatform().getLogger().log(Level.WARNING, "Missing block state: " + data);
+                            wrapper.cancel();
+                            return;
+                        }
+                        final BreakingTracker breaking = wrapper.user().get(BreakingTracker.class);
+                        final boolean playSound = levelEvent == LevelEvent.ParticlesDestroyBlock && breaking.shouldPlayDestroySound(blockPosition, data, true);
+                        if (!playSound && !hasServerSideBreakingSounds(wrapper.user())) {
+                            final Particle particle = blockParticle(javaBlockState);
+                            wrapper.setPacketType(ClientboundPackets26_3.LEVEL_PARTICLES);
+                            PacketFactory.writeJavaLevelParticles(wrapper, blockCenter(blockPosition), new BedrockMappingData.JavaParticle(particle, 0.22F, 0.22F, 0.22F, 0.15F, 32));
+                            return;
+                        }
+                        levelEventMapping = levelEvents.get(playSound ? LevelEvent.ParticlesDestroyBlock : LevelEvent.ParticlesDestroyBlockNoSound);
+                        data = javaBlockState;
+                    }
                     if (levelEventMapping instanceof BedrockMappingData.JavaLevelEvent javaLevelEvent) {
                         wrapper.write(Types.INT, javaLevelEvent.levelEvent().getValue()); // event id
-                        wrapper.write(Types.BLOCK_POSITION1_14, new BlockPosition(MathUtil.floor(position.x()), MathUtil.floor(position.y()), MathUtil.floor(position.z()))); // position
+                        wrapper.write(Types.BLOCK_POSITION1_14, blockPosition(position)); // position
                         wrapper.write(Types.INT, switch (levelEvent) {
                             case ParticlesShoot, ParticlesShootWhiteSmoke -> switch (data % 9) {
                                 case 3, 0 -> Direction.WEST.ordinal();
@@ -405,16 +436,6 @@ public final class WorldEffectPackets {
                                 case 7, 6 -> Direction.SOUTH.ordinal();
                                 default /* 1, 2 */ -> Direction.NORTH.ordinal();
                             };
-                            case ParticlesDestroyBlock, ParticlesDestroyBlockNoSound -> {
-                                final int javaBlockState = wrapper.user().get(BlockStateRewriter.class).javaId(data);
-                                if (javaBlockState != -1) {
-                                    yield javaBlockState;
-                                } else {
-                                    ViaBedrock.getPlatform().getLogger().log(Level.WARNING, "Missing block state: " + data);
-                                    wrapper.cancel();
-                                    yield 0;
-                                }
-                            }
                             default -> javaLevelEvent.data() != null ? javaLevelEvent.data() : data;
                         }); // data
                         wrapper.write(Types.BOOLEAN, false); // global
@@ -450,6 +471,10 @@ public final class WorldEffectPackets {
                                  ParticlesCrackBlockSouth, ParticlesCrackBlockWest, ParticlesCrackBlockEast -> {
                                 final int javaBlockState = wrapper.user().get(BlockStateRewriter.class).javaId(data);
                                 if (javaBlockState != -1) {
+                                    // Java 26.3 moved the mining hit sound from the client to the server.
+                                    if (hasServerSideBreakingSounds(wrapper.user())) {
+                                        sendBlockHitSound(wrapper.user(), blockPosition(position), data);
+                                    }
                                     final Particle p = new Particle(javaParticle.particle().id());
                                     p.add(Types.VAR_INT, javaBlockState); // block state
                                     yield javaParticle.withParticle(p);
@@ -710,41 +735,127 @@ public final class WorldEffectPackets {
         });
     }
 
-    private static SoundDefinitions.ConfiguredSound tryFindSound(final UserConnection user, final String soundEvent, final int data, final String entityIdentifier, final boolean isBabyMob) {
+    private static SoundDefinitions.ConfiguredSound findEntitySound(final String event, final String type, final boolean baby) {
+        final boolean babyEvent = event.endsWith(".baby");
+        if (baby || babyEvent) {
+            final SoundDefinitions.ConfiguredSound babySound = entitySound(babyEvent ? event : event + ".baby", type);
+            if (babySound != null) {
+                return babySound;
+            }
+        }
+        final String fallback = switch (event) {
+            case "ambient.baby", "ambient.in.air", "ambient.in.water" -> "ambient";
+            case "hurt.baby" -> "hurt";
+            case "death.baby" -> "death";
+            case "step.baby" -> "step";
+            case "mob.warning.baby" -> "mob.warning";
+            default -> null;
+        };
+        SoundDefinitions.ConfiguredSound sound = entitySound(event, type);
+        if (sound == null && fallback != null) {
+            sound = entitySound(fallback, type);
+        }
+        if (sound != null && (baby || babyEvent)) {
+            return new SoundDefinitions.ConfiguredSound(sound.sound(), sound.minVolume(), sound.maxVolume(), sound.minPitch() + 0.5F, sound.maxPitch() + 0.5F);
+        }
+        return sound;
+    }
+
+    private static SoundDefinitions.ConfiguredSound entitySound(final String event, final String type) {
+        final Map<String, SoundDefinitions.ConfiguredSound> soundEvents = BedrockProtocol.MAPPINGS.getBedrockLevelSoundEvents().get(event);
+        return soundEvents != null ? soundEvents.get(type) : null;
+    }
+
+    private static SoundDefinitions.ConfiguredSound findWorldSound(final UserConnection user, final String soundEvent, final int data, final Position3f position) {
         final Map<String, SoundDefinitions.ConfiguredSound> soundEvents = BedrockProtocol.MAPPINGS.getBedrockLevelSoundEvents().get(soundEvent);
         if (soundEvents == null) {
             return null;
         }
-        SoundDefinitions.ConfiguredSound configuredSound = null;
-        if (!entityIdentifier.isEmpty()) { // entity specific sound
-            configuredSound = soundEvents.get(Key.namespaced(entityIdentifier));
-            if (isBabyMob && configuredSound != null) {
-                configuredSound = new SoundDefinitions.ConfiguredSound(configuredSound.sound(), configuredSound.minVolume(), configuredSound.maxVolume(), configuredSound.minPitch() + 0.5F, configuredSound.maxPitch() + 0.5F);
+        final BlockPosition blockPosition = isFinite(position) ? blockPosition(position) : null;
+        final boolean hit = soundEvent.equals("hit");
+        final boolean destroy = soundEvent.equals("break");
+        SoundDefinitions.ConfiguredSound blockSound = blockSound(user, soundEvents, data, !hit && !destroy);
+        if (hit && blockSound == null && blockPosition != null) {
+            final ChunkTracker chunks = user.get(ChunkTracker.class);
+            if (chunks != null) {
+                blockSound = blockSound(user, soundEvents, chunks.getBlockState(blockPosition), false);
             }
         }
-        if (configuredSound == null && data != -1) { // block specific sound
-            final BlockState blockState = user.get(BlockStateRewriter.class).blockState(data);
-            if (blockState != null) {
-                final String blockSound = BedrockProtocol.MAPPINGS.getBedrockBlockSounds().get(blockState.namespacedIdentifier());
-                if (blockSound != null) {
-                    configuredSound = soundEvents.get(blockSound);
-                } else {
-                    if (LEVEL_SOUND_DEBUG_LOG) {
-                        ViaBedrock.getPlatform().getLogger().log(Level.WARNING, "Missing " + soundEvent + " sound for " + blockState.namespacedIdentifier());
-                    }
-                    configuredSound = soundEvents.get("stone");
-                }
-            } else {
-                if (LEVEL_SOUND_DEBUG_LOG) {
-                    ViaBedrock.getPlatform().getLogger().log(Level.WARNING, "Missing block state (" + soundEvent + " level sound event): " + data);
-                }
-                configuredSound = soundEvents.get("stone");
+        if (blockSound == null) {
+            return soundEvents.get(null);
+        }
+        if (blockPosition != null && (hit || destroy)) {
+            final BreakingTracker breaking = user.get(BreakingTracker.class);
+            final boolean playSound = hit ? breaking.shouldPlayHitSound(blockPosition) : breaking.shouldPlayDestroySound(blockPosition, data, false);
+            if (!playSound) {
+                return null;
             }
         }
-        if (configuredSound == null) {
-            configuredSound = soundEvents.get(null); // generic sound
+        return blockSound;
+    }
+
+    private static SoundDefinitions.ConfiguredSound blockSound(final UserConnection user, final Map<String, SoundDefinitions.ConfiguredSound> sounds,
+                                                               final int blockStateId, final boolean fallbackToStone) {
+        if (blockStateId == -1) {
+            return null;
         }
-        return configuredSound;
+        final BlockStateRewriter blocks = user.get(BlockStateRewriter.class);
+        final BlockState block = blocks != null ? blocks.blockState(blockStateId) : null;
+        final String material = block != null ? BedrockProtocol.MAPPINGS.getBedrockBlockSounds().get(block.namespacedIdentifier()) : null;
+        if (material == null) {
+            return fallbackToStone ? sounds.get("stone") : null;
+        }
+        return sounds.get(material);
+    }
+
+    private static void sendBlockHitSound(final UserConnection user, final BlockPosition position, final int blockState) {
+        final Map<String, SoundDefinitions.ConfiguredSound> hitSounds = BedrockProtocol.MAPPINGS.getBedrockLevelSoundEvents().getOrDefault("hit", Map.of());
+        final SoundDefinitions.ConfiguredSound configuredSound = blockSound(user, hitSounds, blockState, false);
+        if (configuredSound == null || !user.get(BreakingTracker.class).shouldPlayHitSound(position)) {
+            return;
+        }
+        final BedrockMappingData.JavaSound sound = BedrockProtocol.MAPPINGS.getBedrockToJavaSounds().get(configuredSound.sound());
+        final PacketWrapper packet = PacketWrapper.create(ClientboundPackets26_3.SOUND, user);
+        writePositionalSound(packet, sound, blockCenter(position), configuredSound);
+        packet.send(BedrockProtocol.class);
+    }
+
+    private static void writePositionalSound(final PacketWrapper wrapper, final BedrockMappingData.JavaSound sound, final Position3f position,
+                                             final SoundDefinitions.ConfiguredSound configuredSound) {
+        wrapper.write(Types.SOUND_EVENT, Holder.of(sound.id()));
+        wrapper.write(Types.VAR_INT, sound.category().ordinal());
+        wrapper.write(Types.INT, (int) (position.x() * 8F));
+        wrapper.write(Types.INT, (int) (position.y() * 8F));
+        wrapper.write(Types.INT, (int) (position.z() * 8F));
+        writeSoundVolumeAndPitch(wrapper, configuredSound);
+    }
+
+    private static void writeSoundVolumeAndPitch(final PacketWrapper wrapper, final SoundDefinitions.ConfiguredSound sound) {
+        wrapper.write(Types.FLOAT, MathUtil.randomFloatInclusive(sound.minVolume(), sound.maxVolume()));
+        wrapper.write(Types.FLOAT, MathUtil.randomFloatInclusive(sound.minPitch(), sound.maxPitch()));
+        wrapper.write(Types.LONG, ThreadLocalRandom.current().nextLong());
+    }
+
+    private static boolean hasServerSideBreakingSounds(final UserConnection user) {
+        return user.getProtocolInfo().protocolVersion().newerThanOrEqualTo(ProtocolVersion.v26_3);
+    }
+
+    private static BlockPosition blockPosition(final Position3f position) {
+        return new BlockPosition(MathUtil.floor(position.x()), MathUtil.floor(position.y()), MathUtil.floor(position.z()));
+    }
+
+    private static Position3f blockCenter(final BlockPosition position) {
+        return new Position3f(position.x() + 0.5F, position.y() + 0.5F, position.z() + 0.5F);
+    }
+
+    private static boolean isFinite(final Position3f position) {
+        return Float.isFinite(position.x()) && Float.isFinite(position.y()) && Float.isFinite(position.z());
+    }
+
+    private static Particle blockParticle(final int blockState) {
+        final Particle particle = new Particle(BedrockProtocol.MAPPINGS.getJavaParticles().get("minecraft:block"));
+        particle.add(Types.VAR_INT, blockState);
+        return particle;
     }
 
     private WorldEffectPackets() {

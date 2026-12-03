@@ -55,7 +55,8 @@ Here is an overview of the current and planned features in ViaBedrock.
 - [x] Bossbar
 - [x] Player list
 - [x] Command suggestions
-- [x] Sounds (No mob sounds yet)
+- [x] Block and world sounds
+- [x] Basic mob sounds (including mapped ambient, hurt and death sounds)
 - [x] Particles
 - [x] Basic resource pack conversion (Contributions are welcome)
 

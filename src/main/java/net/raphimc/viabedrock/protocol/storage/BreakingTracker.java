@@ -25,19 +25,29 @@ import net.raphimc.viabedrock.protocol.model.Position3f;
 
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 public class BreakingTracker extends StoredObject {
 
+    private static final long HIT_SOUND_INTERVAL = TimeUnit.MILLISECONDS.toNanos(200);
+    private static final long DESTROY_SOUND_INTERVAL = TimeUnit.MILLISECONDS.toNanos(250);
+
     private final AtomicInteger idCounter = new AtomicInteger(1);
 
     private final Map<Position3f, BlockCrackingInfo> blockCrackingInfos = new ConcurrentHashMap<>();
+    private final Map<BlockPosition, Long> hitSounds = new ConcurrentHashMap<>();
+    private final Map<BlockPosition, DestroySound> destroySounds = new ConcurrentHashMap<>();
 
     public BreakingTracker(final UserConnection user) {
         super(user);
     }
 
     public void tick() {
+        final long now = System.nanoTime();
+        this.hitSounds.values().removeIf(time -> now - time >= HIT_SOUND_INTERVAL);
+        this.destroySounds.values().removeIf(sound -> now - sound.time() >= DESTROY_SOUND_INTERVAL);
+
         for (Map.Entry<Position3f, BlockCrackingInfo> entry : this.blockCrackingInfos.entrySet()) {
             final Position3f position3f = entry.getKey();
             final BlockCrackingInfo info = entry.getValue();
@@ -50,6 +60,29 @@ public class BreakingTracker extends StoredObject {
             }
             info.prevProgress(progress);
         }
+    }
+
+    public boolean shouldPlayHitSound(final BlockPosition position) {
+        final long now = System.nanoTime();
+        final Long lastSound = this.hitSounds.get(position);
+        if (lastSound != null && now - lastSound < HIT_SOUND_INTERVAL) {
+            return false;
+        }
+        this.hitSounds.put(position, now);
+        return true;
+    }
+
+    public boolean shouldPlayDestroySound(final BlockPosition position, final int blockState, final boolean fromLevelEvent) {
+        final long now = System.nanoTime();
+        final DestroySound previous = this.destroySounds.get(position);
+        // The same destruction can arrive as a particle event and as a separate sound packet.
+        if (previous != null && now - previous.time() < DESTROY_SOUND_INTERVAL
+            && previous.blockState() == blockState && previous.fromLevelEvent() != fromLevelEvent) {
+            this.destroySounds.remove(position, previous);
+            return false;
+        }
+        this.destroySounds.put(position, new DestroySound(blockState, fromLevelEvent, now));
+        return true;
     }
 
     public void stopCracking(final Position3f position3f) {
@@ -139,6 +172,9 @@ public class BreakingTracker extends StoredObject {
         public void startTime(final long time) {
             this.startTime = time;
         }
+    }
+
+    private record DestroySound(int blockState, boolean fromLevelEvent, long time) {
     }
 
 }

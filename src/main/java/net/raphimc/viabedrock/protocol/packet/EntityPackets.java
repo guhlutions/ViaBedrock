@@ -456,6 +456,7 @@ public final class EntityPackets {
                     wrapper.write(Types.OPTIONAL_VAR_INT, null); // source cause id
                     wrapper.write(Types.OPTIONAL_VAR_INT, null); // source direct id
                     wrapper.write(Types.BOOLEAN, false); // has source position
+                    // The local Java player plays its own hurt sound.
                     if (entity != entityTracker.getClientPlayer()) {
                         entity.playSound("hurt");
                     }

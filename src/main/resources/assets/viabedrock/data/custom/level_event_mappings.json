@@ -88,7 +88,7 @@
   "StopCustomMusic": null,
   "SetMusicVolume": null,
   "ParticlesShoot": "PARTICLES_SHOOT_SMOKE",
-  "ParticlesDestroyBlock": "PARTICLES_DESTROY_BLOCK",
+  "ParticlesDestroyBlock": "PARTICLES_AND_SOUND_DESTROY_BLOCK",
   "ParticlesPotionSplash": "PARTICLES_SPELL_POTION_SPLASH",
   "ParticlesEyeOfEnderDeath": "PARTICLES_EYE_OF_ENDER_DEATH",
   "ParticlesMobBlockSpawn": "PARTICLES_MOBBLOCK_SPAWN",
@@ -148,7 +148,7 @@
   "ParticlesBreakingEgg": "PARTICLES_EGG_CRACK",
   "ParticleDestroyEgg": "PARTICLES_WATER_EVAPORATING",
   "ParticlesEvaporateWater": "PARTICLES_WATER_EVAPORATING",
-  "ParticlesDestroyBlockNoSound": "PARTICLES_AND_SOUND_BRUSH_BLOCK_COMPLETE",
+  "ParticlesDestroyBlockNoSound": "PARTICLES_DESTROY_BLOCK",
   "ParticlesKnockbackRoar": {
     "particle": "minecraft:poof",
     "speed": 0.25,

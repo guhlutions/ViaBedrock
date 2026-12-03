@@ -136,3 +136,5 @@ registerToolTask("convertResourcePack", "net.raphimc.viabedrock.test.ResourcePac
     "Converts a bedrock .mcpack to a java resource pack. Options: --input (required), --output")
 registerToolTask("testInventoryStackRequests", "net.raphimc.viabedrock.test.InventoryStackRequestsTest",
     "Tests Java inventory clicks and Bedrock stack request replies without connecting to a server")
+registerToolTask("testWorldSounds", "net.raphimc.viabedrock.test.WorldSoundsTest",
+    "Tests Bedrock block and entity sounds translated to Java packets")

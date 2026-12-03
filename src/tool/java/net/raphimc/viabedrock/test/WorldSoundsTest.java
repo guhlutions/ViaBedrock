@@ -19,6 +19,7 @@ package net.raphimc.viabedrock.test;
 
 import com.viaversion.nbt.tag.CompoundTag;
 import com.viaversion.viaversion.api.connection.StorableObject;
+import com.viaversion.viaversion.api.minecraft.BlockFace;
 import com.viaversion.viaversion.api.minecraft.BlockPosition;
 import com.viaversion.viaversion.api.minecraft.chunks.Chunk;
 import com.viaversion.viaversion.api.minecraft.chunks.Heightmap;
@@ -100,6 +101,7 @@ public final class WorldSoundsTest extends UserConnectionImpl implements AutoClo
     private static final Position3f PLAYER_POSITION = new Position3f(-10.5F, 66F, 20.25F);
     private static final Position3f BLOCK = new Position3f(-12F, 64F, 20F);
     private static final int OAK_DOOR_ITEM_ID = 362;
+    private static final int CHERRY_DOOR_ITEM_ID = -531;
     private static final int PLANKS_ITEM_ID = -900;
     private final Queue<ByteBuf> packets = new ArrayDeque<>();
     private final Queue<ByteBuf> inventoryTransactions = new ArrayDeque<>();
@@ -124,10 +126,19 @@ public final class WorldSoundsTest extends UserConnectionImpl implements AutoClo
             }
             try (WorldSoundsTest test = new WorldSoundsTest(protocol, ProtocolConstants.JAVA_VERSION)) {
                 test.placementSounds();
+            }
+            try (WorldSoundsTest test = new WorldSoundsTest(protocol, ProtocolConstants.JAVA_VERSION)) {
+                test.prepareBlockInteractions();
                 test.localDestructionSounds();
             }
             try (WorldSoundsTest test = new WorldSoundsTest(protocol, ProtocolConstants.JAVA_VERSION)) {
-                test.placeOakDoor();
+                test.placeOrdinaryBlock();
+            }
+            try (WorldSoundsTest test = new WorldSoundsTest(protocol, ProtocolConstants.JAVA_VERSION)) {
+                test.placeDoor("wooden_door", OAK_DOOR_ITEM_ID, "oak_door", "stone");
+            }
+            try (WorldSoundsTest test = new WorldSoundsTest(protocol, ProtocolConstants.JAVA_VERSION)) {
+                test.placeDoor("cherry_door", CHERRY_DOOR_ITEM_ID, "cherry_door", "cherry_planks");
             }
             try (WorldSoundsTest test = new WorldSoundsTest(protocol, ProtocolConstants.JAVA_VERSION)) {
                 test.weather();
@@ -135,7 +146,7 @@ public final class WorldSoundsTest extends UserConnectionImpl implements AutoClo
             try (WorldSoundsTest test = new WorldSoundsTest(protocol, ProtocolVersion.v26_2)) {
                 test.olderClient();
             }
-            System.out.println("Door placement, placement sounds, mining hit, block destruction, mob, global sound and weather tests passed");
+            System.out.println("Block placement, placement sounds, mining hit, block destruction, mob, global sound and weather tests passed");
         } finally {
             ToolPlatform.shutdown();
         }
@@ -202,11 +213,18 @@ public final class WorldSoundsTest extends UserConnectionImpl implements AutoClo
         this.expectDestruction(2001, BLOCK, wood);
         this.levelSound("break", BLOCK, wood, "", false, -1, null);
         check(this.packets.isEmpty(), "An explicit sound duplicated the block destruction sound");
-
         this.levelSound("break", BLOCK, wood, "", false, -1, null);
-        this.expectSound(ClientboundPackets26_3.SOUND, "block.wood.break", SoundSource.BLOCKS);
-        this.levelEvent(LevelEvent.ParticlesDestroyBlock, BLOCK, wood);
-        this.expectDestruction(2014, BLOCK, wood);
+        check(this.packets.isEmpty(), "A repeated explicit sound duplicated the block destruction sound");
+
+        final Position3f nearby = BLOCK.add(1, 0, 0);
+        final Position3f fireAt = nearby.add(1, 0, 0);
+        this.levelSound("break", nearby, wood, "", false, -1, fireAt);
+        check(this.expectSound(ClientboundPackets26_3.SOUND, "block.wood.break", SoundSource.BLOCKS).position().equals(fireAt),
+            "The translated break sound lost its explicit playback position");
+        this.levelEvent(LevelEvent.ParticlesDestroyBlock, nearby, wood);
+        this.expectDestruction(2014, nearby, wood);
+        this.levelSound("break", BLOCK, Integer.MAX_VALUE, "", false, -1, null);
+        check(this.packets.isEmpty(), "An unmapped block break played the item break sound");
         this.levelSound("break", BLOCK, -1, "", false, -1, null);
         this.expectSound(ClientboundPackets26_3.SOUND, "entity.item.break", SoundSource.PLAYERS);
     }
@@ -250,17 +268,56 @@ public final class WorldSoundsTest extends UserConnectionImpl implements AutoClo
         check(this.packets.isEmpty(), "Replacing the clicked block emitted a second sound when the server omitted the block state");
     }
 
-    private void placeOakDoor() throws Exception {
-        this.prepareBlockInteractions(new ItemEntry("minecraft:wooden_door", OAK_DOOR_ITEM_ID, false, ItemVersion.None, null));
+    private void placeOrdinaryBlock() throws Exception {
+        this.prepareBlockInteractions();
+        final BlockPosition support = blockPosition(BLOCK);
+        final BlockPosition adjacent = support.getRelative(BlockFace.TOP);
+        final BlockPosition above = adjacent.getRelative(BlockFace.TOP);
+        final int stone = this.blockId("stone");
+        final int dirt = this.blockId("dirt");
+        final int planks = this.blockId("oak_planks");
+        this.chunks.handleBlockChange(support, 0, stone);
+
+        this.useItemOn(support, 0, 1);
+        this.useItemOn(adjacent, 0, 2);
+        this.useItemOn(support, 1, 3);
+        this.chunks.tick();
+        check(this.packets.isEmpty(), "Java received a block acknowledgement before the Bedrock block update");
+
+        this.updateBlock(support, dirt, this.blocks.javaId(dirt));
+        this.chunks.tick();
+        check(this.packets.isEmpty(), "A different block on the clicked position acknowledged a pending placement");
+
+        this.updateBlock(adjacent, planks, this.blocks.javaId(planks));
+        this.chunks.tick();
+        this.expectBlockAcknowledgement(1);
+        check(this.packets.isEmpty(), "One placement acknowledged both predicted blocks in a tower");
+
+        this.updateBlock(above, planks, this.blocks.javaId(planks));
+        this.chunks.tick();
+        this.expectBlockAcknowledgement(3);
+
+        final BlockPosition replaceable = support.getRelative(BlockFace.NORTH);
+        this.chunks.handleBlockChange(replaceable, 0, this.blockId("short_grass"));
+        this.useItemOn(replaceable, 0, 4);
+        this.updateBlock(replaceable, planks, this.blocks.javaId(planks));
+        this.chunks.tick();
+        this.expectBlockAcknowledgement(4);
+        check(this.packets.isEmpty(), "Unexpected Java packets remained after the ordinary block placements");
+    }
+
+    private void placeDoor(final String bedrockDoor, final int doorItemId, final String javaDoor, final String supportBlock) throws Exception {
+        this.prepareBlockInteractions(new ItemEntry("minecraft:" + bedrockDoor, doorItemId, false, ItemVersion.None, null));
         this.get(GameSessionStorage.class).setInventoryServerAuthoritative(true);
         final BlockPosition support = blockPosition(BLOCK);
         final BlockPosition lower = blockPosition(BLOCK.add(0, 1, 0));
         final BlockPosition upper = blockPosition(BLOCK.add(0, 2, 0));
-        this.chunks.handleBlockChange(support, 0, this.blockId("stone"));
-        this.updateOakDoorStack(3, 41);
+        final int supportStateId = this.blockId(supportBlock);
+        this.chunks.handleBlockChange(support, 0, supportStateId);
+        this.updateDoorStack(doorItemId, javaDoor, 3, 41);
 
         this.useItemOn(support, 0, 4);
-        this.expectDoorPlacementTransaction(support, 3, 41);
+        this.expectDoorPlacementTransaction(support, supportStateId, doorItemId, 3, 41);
         this.chunks.tick();
         check(this.packets.isEmpty(), "Java received a placement acknowledgement before the Bedrock block updates");
 
@@ -268,17 +325,17 @@ public final class WorldSoundsTest extends UserConnectionImpl implements AutoClo
         this.useItemOn(support, 1, 5);
         check(this.packets.isEmpty() && this.inventoryTransactions.isEmpty(), "The offhand click overtook the pending door placement");
 
-        this.updateDoorHalf(lower, "lower", 0);
+        this.updateDoorHalf(lower, bedrockDoor, javaDoor, "lower", 0);
         this.chunks.tick();
         check(this.packets.isEmpty(), "Java received a placement acknowledgement with only the lower half confirmed");
-        this.updateDoorHalf(upper, "upper", 1);
+        this.updateDoorHalf(upper, bedrockDoor, javaDoor, "upper", 1);
         this.chunks.tick();
         this.expectBlockAcknowledgement(5);
 
-        this.updateOakDoorStack(2, 42);
+        this.updateDoorStack(doorItemId, javaDoor, 2, 42);
         // The existing door must not confirm a second placement at the same position.
         this.useItemOn(support, 0, 6);
-        this.expectDoorPlacementTransaction(support, 2, 42);
+        this.expectDoorPlacementTransaction(support, supportStateId, doorItemId, 2, 42);
         this.chunks.tick();
         check(this.packets.isEmpty(), "An existing door falsely confirmed a new placement");
         Thread.sleep(550);
@@ -287,7 +344,7 @@ public final class WorldSoundsTest extends UserConnectionImpl implements AutoClo
         check(this.packets.isEmpty(), "Unexpected Java packets remained after the door placement");
     }
 
-    private void expectDoorPlacementTransaction(final BlockPosition support, final int count, final int stackId) {
+    private void expectDoorPlacementTransaction(final BlockPosition support, final int supportStateId, final int doorItemId, final int count, final int stackId) {
         final ByteBuf packet = this.inventoryTransactions.poll();
         check(packet != null, "Missing Bedrock door placement transaction");
         try {
@@ -300,39 +357,48 @@ public final class WorldSoundsTest extends UserConnectionImpl implements AutoClo
                     && BedrockTypes.BLOCK_POSITION.read(packet).equals(support) && packet.readUnsignedByte() == 1
                     && BedrockTypes.VAR_INT.read(packet) == 0 && packet.readUnsignedByte() == HandSlot.Mainhand.getValue(),
                 "The door placement did not use the selected hotbar slot on the top face of the support block");
-            check(packet.readShortLE() == OAK_DOOR_ITEM_ID && packet.readUnsignedShortLE() == count
+            check(packet.readShortLE() == doorItemId && packet.readUnsignedShortLE() == count
                     && BedrockTypes.UNSIGNED_VAR_INT.read(packet) == 0 && packet.readBoolean()
                     && BedrockTypes.VAR_INT.read(packet) == stackId && BedrockTypes.UNSIGNED_VAR_INT.read(packet) == 0,
                 "The door placement did not preserve the authoritative item quantity, network ID and zero block runtime ID");
+            packet.skipBytes(BedrockTypes.UNSIGNED_VAR_INT.read(packet)); // Item user data.
+            BedrockTypes.POSITION_3F.read(packet); // Player position.
+            final Position3f click = BedrockTypes.POSITION_3F.read(packet);
+            check(click.equals(new Position3f(0.5F, 1F, 0.5F)) && BedrockTypes.UNSIGNED_VAR_INT.read(packet) == supportStateId,
+                "The door placement did not preserve the target hit and Bedrock block state");
         } finally {
             packet.release();
         }
     }
 
-    private void updateDoorHalf(final BlockPosition position, final String half, final int upperBlockBit) throws Exception {
+    private void updateDoorHalf(final BlockPosition position, final String bedrockDoor, final String javaDoor, final String half, final int upperBlockBit) throws Exception {
         final BlockState bedrockState = BlockState.fromString(
-            "minecraft:wooden_door[door_hinge_bit=0,minecraft:cardinal_direction=east,open_bit=0,upper_block_bit=" + upperBlockBit + "]");
-        final BlockState javaState = BlockState.fromString("minecraft:oak_door[facing=north,half=" + half + ",hinge=left,open=false,powered=false]");
+            "minecraft:" + bedrockDoor + "[door_hinge_bit=0,minecraft:cardinal_direction=east,open_bit=0,upper_block_bit=" + upperBlockBit + "]");
+        final BlockState javaState = BlockState.fromString("minecraft:" + javaDoor + "[facing=north,half=" + half + ",hinge=left,open=false,powered=false]");
+        this.updateBlock(position, this.blocks.bedrockId(bedrockState), BedrockProtocol.MAPPINGS.getJavaBlockStates().get(javaState));
+    }
+
+    private void updateBlock(final BlockPosition position, final int bedrockStateId, final int javaStateId) throws Exception {
         final ByteBuf packet = Unpooled.buffer();
         BedrockTypes.BLOCK_POSITION.write(packet, position);
-        BedrockTypes.UNSIGNED_VAR_INT.write(packet, this.blocks.bedrockId(bedrockState));
+        BedrockTypes.UNSIGNED_VAR_INT.write(packet, bedrockStateId);
         packet.writeByte(3).writeByte(0); // Neighbors and network flags, standard block layer.
         this.receive(ClientboundBedrockPackets.UPDATE_BLOCK, packet);
         final ByteBuf updated = this.expect(ClientboundPackets26_3.BLOCK_UPDATE);
         try {
             check(Types.BLOCK_POSITION1_14.read(updated).equals(position)
-                    && Types.VAR_INT.readPrimitive(updated) == BedrockProtocol.MAPPINGS.getJavaBlockStates().get(javaState) && !updated.isReadable(),
-                "Java received an incorrect block update for the " + half + " half of the door");
+                    && Types.VAR_INT.readPrimitive(updated) == javaStateId && !updated.isReadable(),
+                "Java received an incorrect block update at " + position);
         } finally {
             updated.release();
         }
     }
 
-    private void updateOakDoorStack(final int count, final int stackId) throws Exception {
+    private void updateDoorStack(final int doorItemId, final String javaDoor, final int count, final int stackId) throws Exception {
         final ByteBuf packet = Unpooled.buffer();
         BedrockTypes.UNSIGNED_VAR_INT.write(packet, ContainerID.CONTAINER_ID_INVENTORY.getValue());
         packet.writeByte(0).writeBoolean(false).writeBoolean(false); // Hotbar slot and absent optional container data.
-        packet.writeShortLE(OAK_DOOR_ITEM_ID).writeShortLE(count).writeByte(0).writeBoolean(true);
+        packet.writeShortLE(doorItemId).writeShortLE(count).writeByte(0).writeBoolean(true);
         BedrockTypes.VAR_INT.write(packet, stackId);
         packet.writeByte(0).writeByte(0); // No block runtime ID or item user data.
         this.receive(ClientboundBedrockPackets.INVENTORY_SLOT, packet);
@@ -341,7 +407,7 @@ public final class WorldSoundsTest extends UserConnectionImpl implements AutoClo
             check(Types.VAR_INT.readPrimitive(updated) == 0 && Types.VAR_INT.readPrimitive(updated) == 0 && updated.readShort() == 36,
                 "The door stack update did not target Java's first hotbar slot");
             final Item item = VersionedTypes.V26_3.item.read(updated);
-            check(item.identifier() == BedrockProtocol.MAPPINGS.getJavaItems().get("minecraft:oak_door") && item.amount() == count && !updated.isReadable(),
+            check(item.identifier() == BedrockProtocol.MAPPINGS.getJavaItems().get("minecraft:" + javaDoor) && item.amount() == count && !updated.isReadable(),
                 "Java received an incorrect door stack after the Bedrock slot update");
         } finally {
             updated.release();
@@ -363,11 +429,16 @@ public final class WorldSoundsTest extends UserConnectionImpl implements AutoClo
         final BlockPosition position = blockPosition(BLOCK);
         this.chunks.handleBlockChange(position, 0, dirt);
         this.playerAction(PlayerActionAction.START_DESTROY_BLOCK, BLOCK);
+        this.levelSound("hit", BLOCK, dirt, "", false, -1, BLOCK.add(1, 0, 0));
+        this.levelEvent(LevelEvent.ParticlesCrackBlockUp, BLOCK, dirt);
+        this.expect(ClientboundPackets26_3.LEVEL_PARTICLES).release();
+        check(this.packets.isEmpty(), "The server repeated the first mining hit the Java client already played");
+        Thread.sleep(250L);
         this.levelEvent(LevelEvent.ParticlesCrackBlockUp, BLOCK, dirt);
         this.expectSound(ClientboundPackets26_3.SOUND, "block.gravel.hit", SoundSource.BLOCKS);
         this.expect(ClientboundPackets26_3.LEVEL_PARTICLES).release();
         this.playerAction(PlayerActionAction.STOP_DESTROY_BLOCK, BLOCK);
-        this.levelSound("break", BLOCK, this.blockId("coarse_dirt"), "", false, -1, null);
+        this.levelSound("break", BLOCK, this.blockId("coarse_dirt"), "", false, -1, BLOCK.add(1, 0, 0));
         check(this.packets.isEmpty(), "The explicit dirt break echoed the local client's sound");
         this.levelEvent(LevelEvent.ParticlesDestroyBlock, BLOCK, dirt);
         this.expectDestruction(2014, BLOCK, dirt);
@@ -377,7 +448,6 @@ public final class WorldSoundsTest extends UserConnectionImpl implements AutoClo
         this.chunks.handleBlockChange(position, 0, grass);
         this.playerAction(PlayerActionAction.START_DESTROY_BLOCK, BLOCK);
         this.levelEvent(LevelEvent.ParticlesCrackBlockUp, BLOCK, grass);
-        this.expectSound(ClientboundPackets26_3.SOUND, "block.grass.hit", SoundSource.BLOCKS);
         this.expect(ClientboundPackets26_3.LEVEL_PARTICLES).release();
         this.chunks.handleBlockChange(position, 0, this.chunks.bedrockAirId());
         this.playerAction(PlayerActionAction.STOP_DESTROY_BLOCK, BLOCK);
@@ -411,7 +481,6 @@ public final class WorldSoundsTest extends UserConnectionImpl implements AutoClo
 
     private void useItemOn(final Position3f position) throws Exception {
         this.useItemOn(blockPosition(position), 0, 1);
-        this.expect(ClientboundPackets26_3.BLOCK_CHANGED_ACK).release();
     }
 
     private void useItemOn(final BlockPosition position, final int hand, final int sequence) throws Exception {

@@ -307,6 +307,13 @@ public final class EntityMetadataRewriter {
                     case HORSE -> {
                         javaEntityData.add(new EntityData(entity.getJavaEntityDataIndex(EntityDataFields.TYPE_VARIANT), VersionedTypes.V26_3.entityDataTypes().varIntType, variant));
                     }
+                    case GOAT -> {
+                        if (variant == 0 || variant == 1) {
+                            javaEntityData.add(new EntityData(entity.getJavaEntityDataIndex(EntityDataFields.IS_SCREAMING_GOAT), VersionedTypes.V26_3.entityDataTypes().booleanType, variant == 1));
+                        } else {
+                            ViaBedrock.getPlatform().getLogger().warning("Unknown goat variant " + variant);
+                        }
+                    }
                     case LLAMA, TRADER_LLAMA -> {
                         final int javaVariant = switch (variant) {
                             case 0, 1, 2, 3 -> variant;
@@ -764,6 +771,9 @@ public final class EntityMetadataRewriter {
                 }
             }
             case TARGET -> {
+                if (entity.javaType().is(EntityTypes26_3.GOAT) || entity.javaType().is(EntityTypes26_3.PIG)) {
+                    break; // Java has no synchronized target field for these mobs.
+                }
                 final long targetId = readNumber(entityData).longValue();
                 if (entity.javaType().is(EntityTypes26_3.GUARDIAN)) {
                     if (targetId == 0) {

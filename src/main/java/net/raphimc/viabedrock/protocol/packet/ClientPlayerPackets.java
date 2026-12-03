@@ -325,8 +325,13 @@ public final class ClientPlayerPackets {
                     clientPlayer.cancelNextSwingPacket();
                     final int blockState = chunkTracker.getBlockState(position);
                     clientPlayer.setBlockBreakingInfo(new ClientPlayerEntity.BlockBreakingInfo(position, direction, blockState));
-                    if (blockState != chunkTracker.bedrockAirId() && clientPlayer.javaGameMode() == GameMode.CREATIVE) {
-                        wrapper.user().get(BreakingTracker.class).recordLocalDestroySound(position, blockState);
+                    if (blockState != chunkTracker.bedrockAirId()) {
+                        final BreakingTracker breaking = wrapper.user().get(BreakingTracker.class);
+                        if (clientPlayer.javaGameMode() == GameMode.CREATIVE) {
+                            breaking.recordLocalDestroySound(position, blockState);
+                        } else {
+                            breaking.recordLocalHitSound(position);
+                        }
                     }
                     // TODO: Handle instant breaking
                     // TODO: Test breaking fire

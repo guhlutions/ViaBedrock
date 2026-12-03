@@ -70,6 +70,7 @@ import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.SharedTypes_
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.UnlockedRecipesPacketPayload_PacketType;
 import net.raphimc.viabedrock.protocol.data.enums.java.generated.ContainerInput;
 import net.raphimc.viabedrock.protocol.data.enums.java.generated.EquipmentSlot;
+import net.raphimc.viabedrock.protocol.data.generated.java.EntityDataFields;
 import net.raphimc.viabedrock.protocol.model.BedrockItem;
 import net.raphimc.viabedrock.protocol.model.BlockProperties;
 import net.raphimc.viabedrock.protocol.model.CommandData;
@@ -136,6 +137,9 @@ public final class InventoryStackRequestsTest extends UserConnectionImpl impleme
             }
             try (InventoryStackRequestsTest test = new InventoryStackRequestsTest(protocol)) {
                 test.fallingBlocks();
+            }
+            try (InventoryStackRequestsTest test = new InventoryStackRequestsTest(protocol)) {
+                test.farmAnimalMetadata();
             }
             try (InventoryStackRequestsTest test = new InventoryStackRequestsTest(protocol)) {
                 test.earlyLoginPackets();
@@ -370,6 +374,29 @@ public final class InventoryStackRequestsTest extends UserConnectionImpl impleme
             spawn.release();
         }
         this.expectJava(ClientboundPackets26_3.SET_ENTITY_DATA).release();
+    }
+
+    private void farmAnimalMetadata() {
+        final Entity goat = new Entity(this, 2, 2, "minecraft:goat", 2, UUID.randomUUID(), EntityTypes26_3.GOAT);
+        final int screaming = goat.getJavaEntityDataIndex(EntityDataFields.IS_SCREAMING_GOAT);
+        final List<EntityData> javaData = new ArrayList<>();
+        goat.updateEntityData(new EntityData[]{
+            new EntityData(ActorDataIds.VARIANT.getValue(), EntityDataTypesBedrock.INT, 1),
+            new EntityData(ActorDataIds.TARGET.getValue(), EntityDataTypesBedrock.LONG, -81_604_378_621L)
+        }, javaData);
+        check(javaData.size() == 1 && javaData.get(0).id() == screaming
+            && javaData.get(0).dataType() == VersionedTypes.V26_3.entityDataTypes().booleanType
+            && Boolean.TRUE.equals(javaData.get(0).value()), "The Bedrock screamer did not become a screaming goat in Java");
+
+        javaData.clear();
+        goat.updateEntityData(new EntityData[]{new EntityData(ActorDataIds.VARIANT.getValue(), EntityDataTypesBedrock.INT, 0)}, javaData);
+        check(javaData.size() == 1 && javaData.get(0).id() == screaming
+            && Boolean.FALSE.equals(javaData.get(0).value()), "The normal goat variant did not clear the screaming state");
+
+        javaData.clear();
+        final Entity pig = new Entity(this, 3, 3, "minecraft:pig", 3, UUID.randomUUID(), EntityTypes26_3.PIG);
+        pig.updateEntityData(new EntityData[]{new EntityData(ActorDataIds.TARGET.getValue(), EntityDataTypesBedrock.LONG, -4_294_967_295L)}, javaData);
+        check(javaData.isEmpty(), "The Bedrock pig target created Java entity data");
     }
 
     private void earlyLoginPackets() throws Exception {

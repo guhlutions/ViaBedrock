@@ -35,6 +35,7 @@ public class BedrockItem implements Item {
     private long blockingTicks;
     private int blockRuntimeId;
     private Integer netId;
+    private NetworkBlockData originalNetworkBlockData;
 
     public BedrockItem(final int id) {
         this(id, (short) 0, (byte) 1);
@@ -80,6 +81,7 @@ public class BedrockItem implements Item {
     @Override
     public void setIdentifier(final int identifier) {
         this.id = identifier % 65536;
+        this.originalNetworkBlockData = null;
     }
 
     @Override
@@ -89,6 +91,7 @@ public class BedrockItem implements Item {
 
     @Override
     public void setData(final short data) {
+        this.originalNetworkBlockData = null;
         if (data < 0) {
             this.data = 0;
         } else {
@@ -155,6 +158,21 @@ public class BedrockItem implements Item {
 
     public void setBlockRuntimeId(final int blockRuntimeId) {
         this.blockRuntimeId = blockRuntimeId;
+        this.originalNetworkBlockData = null;
+    }
+
+    public void preserveNetworkBlockData(final int data, final int blockRuntimeId) {
+        if (data != this.data || blockRuntimeId != this.blockRuntimeId) {
+            this.originalNetworkBlockData = new NetworkBlockData(data, blockRuntimeId);
+        }
+    }
+
+    public int networkData() {
+        return this.originalNetworkBlockData != null ? this.originalNetworkBlockData.data() : this.data;
+    }
+
+    public int networkBlockRuntimeId() {
+        return this.originalNetworkBlockData != null ? this.originalNetworkBlockData.blockRuntimeId() : this.blockRuntimeId;
     }
 
     public Integer netId() {
@@ -179,7 +197,9 @@ public class BedrockItem implements Item {
 
     @Override
     public BedrockItem copy() {
-        return new BedrockItem(this.id, this.data, this.amount, this.tag != null ? this.tag.copy() : null, this.canPlace.clone(), this.canBreak.clone(), this.blockingTicks, this.blockRuntimeId, this.netId);
+        final BedrockItem copy = new BedrockItem(this.id, this.data, this.amount, this.tag != null ? this.tag.copy() : null, this.canPlace.clone(), this.canBreak.clone(), this.blockingTicks, this.blockRuntimeId, this.netId);
+        copy.originalNetworkBlockData = this.originalNetworkBlockData;
+        return copy;
     }
 
     @Override
@@ -212,6 +232,9 @@ public class BedrockItem implements Item {
             + ", blockRuntimeId=" + this.blockRuntimeId
             + ", netId=" + this.netId
             + '}';
+    }
+
+    private record NetworkBlockData(int data, int blockRuntimeId) {
     }
 
 }

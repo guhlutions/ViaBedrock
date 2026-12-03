@@ -78,8 +78,12 @@ public class BreakingTracker extends StoredObject {
         return true;
     }
 
+    public void recordLocalHitSound(final BlockPosition position) {
+        this.hitSounds.put(position, System.nanoTime());
+    }
+
     public void recordLocalDestroySound(final BlockPosition position, final int blockState) {
-        this.destroySounds.put(position, new DestroySound(blockState, DestroySoundSource.JAVA_CLIENT, System.nanoTime()));
+        this.destroySounds.put(position, new DestroySound(blockState, true, System.nanoTime()));
     }
 
     public void blockReplaced(final BlockPosition position) {
@@ -87,21 +91,14 @@ public class BreakingTracker extends StoredObject {
         this.destroySounds.remove(position);
     }
 
-    public boolean shouldPlayDestroySound(final BlockPosition position, final int blockState, final boolean fromLevelEvent) {
+    public boolean shouldPlayDestroySound(final BlockPosition position, final int blockState) {
         final long now = System.nanoTime();
-        final DestroySoundSource source = fromLevelEvent ? DestroySoundSource.BEDROCK_EFFECT : DestroySoundSource.BEDROCK_SOUND;
         final DestroySound previous = this.destroySounds.get(position);
-        if (previous != null && !previous.expired(now)) {
-            if (previous.source() == DestroySoundSource.JAVA_CLIENT) {
-                return false; // The Java client already played its predicted block break.
-            }
-            if (previous.source() != source && this.sameSoundGroup(previous.blockState(), blockState)) {
-                // The same Bedrock destruction can arrive as an effect and as a separate sound.
-                this.destroySounds.remove(position, previous);
-                return false;
-            }
+        if (previous != null && !previous.expired(now) && (previous.predicted() || this.sameSoundGroup(previous.blockState(), blockState))) {
+            // Bedrock can send an effect and additional sounds for the same destruction.
+            return false;
         }
-        this.destroySounds.put(position, new DestroySound(blockState, source, now));
+        this.destroySounds.put(position, new DestroySound(blockState, false, now));
         return true;
     }
 
@@ -203,16 +200,10 @@ public class BreakingTracker extends StoredObject {
         }
     }
 
-    private enum DestroySoundSource {
-        JAVA_CLIENT,
-        BEDROCK_EFFECT,
-        BEDROCK_SOUND
-    }
-
-    private record DestroySound(int blockState, DestroySoundSource source, long time) {
+    private record DestroySound(int blockState, boolean predicted, long time) {
 
         boolean expired(final long now) {
-            return now - this.time >= (this.source == DestroySoundSource.JAVA_CLIENT ? LOCAL_DESTROY_SOUND_WINDOW : DESTROY_SOUND_INTERVAL);
+            return now - this.time >= (this.predicted ? LOCAL_DESTROY_SOUND_WINDOW : DESTROY_SOUND_INTERVAL);
         }
 
     }

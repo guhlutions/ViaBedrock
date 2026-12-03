@@ -243,7 +243,7 @@ public final class WorldEffectPackets {
                     final boolean baby = isBabyMob || entity != null && entity.entityFlags().contains(ActorFlags.BABY);
                     final SoundDefinitions.ConfiguredSound mobSound = entityType != null ? findEntitySound(soundEvent, entityType, baby) : null;
                     entitySound = mobSound != null;
-                    configuredSound = entitySound ? mobSound : findWorldSound(user, soundEvent, data, position);
+                    configuredSound = entitySound ? mobSound : findWorldSound(user, soundEvent, data, eventPosition);
                 }
             }
             if (configuredSound == null) {
@@ -413,7 +413,7 @@ public final class WorldEffectPackets {
                             return;
                         }
                         final BreakingTracker breaking = wrapper.user().get(BreakingTracker.class);
-                        final boolean playSound = levelEvent == LevelEvent.ParticlesDestroyBlock && breaking.shouldPlayDestroySound(blockPosition, data, true);
+                        final boolean playSound = levelEvent == LevelEvent.ParticlesDestroyBlock && breaking.shouldPlayDestroySound(blockPosition, data);
                         if (!playSound && !hasServerSideBreakingSounds(wrapper.user())) {
                             final Particle particle = blockParticle(javaBlockState);
                             wrapper.setPacketType(ClientboundPackets26_3.LEVEL_PARTICLES);
@@ -469,7 +469,7 @@ public final class WorldEffectPackets {
                                  ParticlesCrackBlockSouth, ParticlesCrackBlockWest, ParticlesCrackBlockEast -> {
                                 final int javaBlockState = wrapper.user().get(BlockStateRewriter.class).javaId(data);
                                 if (javaBlockState != -1) {
-                                    // Java 26.3 moved the mining hit sound from the client to the server.
+                                    // Java 26.3 expects the server to send the hit sounds after the first swing.
                                     if (hasServerSideBreakingSounds(wrapper.user())) {
                                         sendBlockHitSound(wrapper.user(), blockPosition(position), data);
                                     }
@@ -801,11 +801,15 @@ public final class WorldEffectPackets {
             }
         }
         if (blockSound == null) {
+            // Only a break event without a block state represents the generic item break.
+            if (destroy && data != -1) {
+                return null;
+            }
             return soundEvents.get(null);
         }
         if (blockPosition != null && (hit || destroy)) {
             final BreakingTracker breaking = user.get(BreakingTracker.class);
-            final boolean playSound = hit ? breaking.shouldPlayHitSound(blockPosition) : breaking.shouldPlayDestroySound(blockPosition, data, false);
+            final boolean playSound = hit ? breaking.shouldPlayHitSound(blockPosition) : breaking.shouldPlayDestroySound(blockPosition, data);
             if (!playSound) {
                 return null;
             }

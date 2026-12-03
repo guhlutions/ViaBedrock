@@ -44,11 +44,13 @@ public class NetworkItemStackDescriptorType extends Type<BedrockItem> {
         final short id = buffer.readShortLE();
         final BedrockItem item = new BedrockItem(id);
         item.setAmount(buffer.readUnsignedShortLE());
-        item.setData(BedrockTypes.UNSIGNED_VAR_INT.read(buffer));
+        final int data = BedrockTypes.UNSIGNED_VAR_INT.read(buffer);
+        item.setData(data);
         if (buffer.readBoolean()) {
             item.setNetId(BedrockTypes.VAR_INT.read(buffer));
         }
-        item.setBlockRuntimeId(BedrockTypes.UNSIGNED_VAR_INT.read(buffer));
+        final int blockRuntimeId = BedrockTypes.UNSIGNED_VAR_INT.read(buffer);
+        item.setBlockRuntimeId(blockRuntimeId);
 
         final IntSortedSet validBlockStates = this.blockItemValidBlockStates.get(item.identifier());
         if (validBlockStates != null) { // Block item
@@ -59,6 +61,8 @@ public class NetworkItemStackDescriptorType extends Type<BedrockItem> {
         } else { // Meta item
             item.setBlockRuntimeId(0);
         }
+        // Use the server's item descriptor on outbound packets, including when Java needs a fallback state.
+        item.preserveNetworkBlockData(data, blockRuntimeId);
 
         final ByteBuf userData = buffer.readSlice(BedrockTypes.UNSIGNED_VAR_INT.read(buffer));
         try {
@@ -88,7 +92,7 @@ public class NetworkItemStackDescriptorType extends Type<BedrockItem> {
     public void write(final ByteBuf buffer, final BedrockItem value) {
         buffer.writeShortLE(value.identifier());
         buffer.writeShortLE(value.amount());
-        BedrockTypes.UNSIGNED_VAR_INT.write(buffer, (int) value.data());
+        BedrockTypes.UNSIGNED_VAR_INT.write(buffer, value.networkData());
         if (this.writeItemNetId) {
             buffer.writeBoolean(value.netId() != null);
             if (value.netId() != null) {
@@ -97,7 +101,7 @@ public class NetworkItemStackDescriptorType extends Type<BedrockItem> {
         } else {
             buffer.writeBoolean(false);
         }
-        BedrockTypes.UNSIGNED_VAR_INT.write(buffer, value.blockRuntimeId());
+        BedrockTypes.UNSIGNED_VAR_INT.write(buffer, value.networkBlockRuntimeId());
 
         final ByteBuf userData = buffer.alloc().buffer();
         if (value.tag() != null) {

@@ -214,8 +214,10 @@ public final class InteractionPackets {
             final BlockPosition adjacent = position.getRelative(face);
             final BlockPosition resultPosition = insideBlock ? position : adjacent;
             final String itemIdentifier = wrapper.user().get(ItemRewriter.class).getItems().inverse().get(heldItem.identifier());
-            if (BedrockProtocol.MAPPINGS.getBedrockItemTags().getOrDefault(itemIdentifier, Set.of()).contains("minecraft:door")) {
-                chunkTracker.awaitDoorPlacement(sequence, position, adjacent, itemIdentifier);
+            final boolean door = BedrockProtocol.MAPPINGS.getBedrockItemTags().getOrDefault(itemIdentifier, Set.of()).contains("minecraft:door");
+            final boolean blockItem = heldItem.blockRuntimeId() != 0 || BedrockProtocol.MAPPINGS.getBedrockBlockItems().contains(itemIdentifier);
+            if (door || (!heldItem.isEmpty() && blockItem && clientPlayer.abilities().getBooleanValue(AbilitiesIndex.Build))) {
+                chunkTracker.awaitBlockPlacement(sequence, position, adjacent, heldItem.blockRuntimeId(), door ? itemIdentifier : null);
             } else {
                 chunkTracker.acknowledgeBlockChange(sequence);
             }

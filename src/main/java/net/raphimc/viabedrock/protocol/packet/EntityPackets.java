@@ -49,7 +49,9 @@ import net.raphimc.viabedrock.api.util.RegistryUtil;
 import net.raphimc.viabedrock.api.util.TextUtil;
 import net.raphimc.viabedrock.protocol.BedrockProtocol;
 import net.raphimc.viabedrock.protocol.ClientboundBedrockPackets;
+import net.raphimc.viabedrock.protocol.data.ProtocolConstants;
 import net.raphimc.viabedrock.protocol.data.enums.Direction;
+import net.raphimc.viabedrock.protocol.data.enums.bedrock.ActorDataIds;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.*;
 import net.raphimc.viabedrock.protocol.data.enums.java.AnimateAction;
 import net.raphimc.viabedrock.protocol.data.enums.java.Relative;
@@ -57,12 +59,14 @@ import net.raphimc.viabedrock.protocol.data.enums.java.generated.EquipmentSlot;
 import net.raphimc.viabedrock.protocol.data.generated.java.EntityDataFields;
 import net.raphimc.viabedrock.protocol.data.generated.java.RegistryKeys;
 import net.raphimc.viabedrock.protocol.model.*;
+import net.raphimc.viabedrock.protocol.rewriter.BlockStateRewriter;
 import net.raphimc.viabedrock.protocol.rewriter.ItemRewriter;
 import net.raphimc.viabedrock.protocol.storage.EntityPropertyTracker;
 import net.raphimc.viabedrock.protocol.storage.EntityTracker;
 import net.raphimc.viabedrock.protocol.storage.GameSessionStorage;
 import net.raphimc.viabedrock.protocol.storage.ResourcePackStorage;
 import net.raphimc.viabedrock.protocol.types.BedrockTypes;
+import net.raphimc.viabedrock.protocol.types.entitydata.EntityDataTypesBedrock;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -126,6 +130,8 @@ public final class EntityPackets {
             entity.setPosition(position);
             entity.setRotation(rotation);
 
+            final int spawnData = entity.javaType() == EntityTypes26_3.FALLING_BLOCK
+                ? fallingBlockSpawnData(wrapper.user().get(BlockStateRewriter.class), entityData) : 0;
             wrapper.write(Types.VAR_INT, entity.javaId()); // entity id
             wrapper.write(Types.UUID, entity.javaUuid()); // uuid
             wrapper.write(Types.VAR_INT, entity.javaType().getId()); // type id
@@ -136,7 +142,7 @@ public final class EntityPackets {
             wrapper.write(Types.BYTE, MathUtil.float2Byte(rotation.x())); // pitch
             wrapper.write(Types.BYTE, MathUtil.float2Byte(rotation.y())); // yaw
             wrapper.write(Types.BYTE, MathUtil.float2Byte(rotation.z())); // head yaw
-            wrapper.write(Types.VAR_INT, 0); // data
+            wrapper.write(Types.VAR_INT, spawnData); // data
             wrapper.send(BedrockProtocol.class);
             wrapper.cancel();
 
@@ -703,6 +709,16 @@ public final class EntityPackets {
             wrapper.write(Types.VAR_INT, collectorEntity.javaId()); // collector entity id
             wrapper.write(Types.VAR_INT, 0); // amount
         });
+    }
+
+    private static int fallingBlockSpawnData(final BlockStateRewriter blocks, final EntityData[] entityData) {
+        for (EntityData data : entityData) {
+            if (data.id() == ActorDataIds.VARIANT.getValue() && data.dataType() == EntityDataTypesBedrock.INT) {
+                final int javaBlockState = blocks.javaId((int) data.getValue());
+                return javaBlockState != -1 ? javaBlockState : ProtocolConstants.JAVA_AIR_ID;
+            }
+        }
+        return ProtocolConstants.JAVA_AIR_ID;
     }
 
     private EntityPackets() {

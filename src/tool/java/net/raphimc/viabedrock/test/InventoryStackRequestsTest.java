@@ -44,6 +44,7 @@ import io.netty.buffer.ByteBufUtil;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.embedded.EmbeddedChannel;
 import net.raphimc.viabedrock.api.BedrockProtocolVersion;
+import net.raphimc.viabedrock.api.model.BlockState;
 import net.raphimc.viabedrock.api.model.entity.ClientPlayerEntity;
 import net.raphimc.viabedrock.api.model.entity.Entity;
 import net.raphimc.viabedrock.protocol.BedrockProtocol;
@@ -117,6 +118,9 @@ public final class InventoryStackRequestsTest extends UserConnectionImpl impleme
             protocol.setServerVersion(BedrockProtocolVersion.BEDROCK_LATEST);
             protocol.initialize();
             try (InventoryStackRequestsTest test = new InventoryStackRequestsTest(protocol)) {
+                test.fallingBlocks();
+            }
+            try (InventoryStackRequestsTest test = new InventoryStackRequestsTest(protocol)) {
                 test.earlyLoginPackets();
             }
             try (InventoryStackRequestsTest test = new InventoryStackRequestsTest(protocol)) {
@@ -140,7 +144,7 @@ public final class InventoryStackRequestsTest extends UserConnectionImpl impleme
             try (InventoryStackRequestsTest test = new InventoryStackRequestsTest(protocol)) {
                 test.merchant();
             }
-            System.out.println("Login, inventory request, chest, workbench and merchant tests passed");
+            System.out.println("Falling block, login, inventory request, chest, workbench and merchant tests passed");
         } finally {
             ToolPlatform.shutdown();
         }
@@ -197,6 +201,50 @@ public final class InventoryStackRequestsTest extends UserConnectionImpl impleme
     @Override
     public <T extends StorableObject> T get(final Class<T> type) {
         return type == ChunkTracker.class && this.chunks != null ? type.cast(this.chunks) : super.get(type);
+    }
+
+    private void fallingBlocks() throws Exception {
+        this.put(new BlockStateRewriter(new BlockProperties[0], true));
+        final int snowState = BedrockProtocol.MAPPINGS.getJavaBlockStates().get(BlockState.fromString("minecraft:snow[layers=4]"));
+        this.checkFallingBlockSpawn(2, -533875639, snowState);
+        this.checkFallingBlockSpawn(3, -1, ProtocolConstants.JAVA_AIR_ID);
+        this.checkFallingBlockSpawn(4, null, ProtocolConstants.JAVA_AIR_ID);
+
+        final BlockStateRewriter palette = new BlockStateRewriter(new BlockProperties[0], false);
+        this.put(palette);
+        final int gravelState = BedrockProtocol.MAPPINGS.getJavaBlockStates().get(BlockState.fromString("minecraft:gravel"));
+        this.checkFallingBlockSpawn(5, palette.validBlockStates("minecraft:gravel").firstInt(), gravelState);
+    }
+
+    private void checkFallingBlockSpawn(final long id, final Integer bedrockState, final int expectedJavaState) throws Exception {
+        final ByteBuf packet = Unpooled.buffer();
+        BedrockTypes.VAR_LONG.write(packet, id);
+        BedrockTypes.UNSIGNED_VAR_LONG.write(packet, id);
+        BedrockTypes.STRING.write(packet, "minecraft:falling_block");
+        BedrockTypes.POSITION_3F.write(packet, new Position3f(0.5F, 65, 0.5F));
+        BedrockTypes.POSITION_3F.write(packet, Position3f.ZERO); // Motion.
+        BedrockTypes.POSITION_3F.write(packet, Position3f.ZERO); // Rotation.
+        packet.writeFloatLE(0).writeByte(0); // Body rotation and empty attributes.
+        final EntityData[] metadata = bedrockState != null
+            ? new EntityData[]{new EntityData(ActorDataIds.VARIANT.getValue(), EntityDataTypesBedrock.INT, bedrockState)} : new EntityData[0];
+        BedrockTypes.ENTITY_DATA_ARRAY.write(packet, metadata);
+        packet.writeZero(4); // Empty entity properties and links, no passenger of blocks.
+        this.receive(Direction.CLIENTBOUND, ClientboundBedrockPackets.ADD_ENTITY, packet);
+
+        final ByteBuf spawn = this.expectJava(ClientboundPackets26_3.ADD_ENTITY);
+        try {
+            Types.VAR_INT.read(spawn); // Java entity ID.
+            Types.UUID.read(spawn);
+            check(Types.VAR_INT.read(spawn) == EntityTypes26_3.FALLING_BLOCK.getId(), "Incorrect falling block entity type");
+            spawn.skipBytes(24); // Position.
+            Types.LOW_PRECISION_VECTOR.read(spawn);
+            spawn.skipBytes(3); // Rotation.
+            final int javaState = Types.VAR_INT.read(spawn);
+            check(javaState == expectedJavaState, "Incorrect falling block state " + javaState + " for Bedrock variant " + bedrockState);
+        } finally {
+            spawn.release();
+        }
+        this.expectJava(ClientboundPackets26_3.SET_ENTITY_DATA).release();
     }
 
     private void earlyLoginPackets() throws Exception {

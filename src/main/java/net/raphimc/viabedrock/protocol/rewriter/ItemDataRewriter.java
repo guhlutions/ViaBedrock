@@ -20,24 +20,90 @@ package net.raphimc.viabedrock.protocol.rewriter;
 import com.viaversion.nbt.tag.*;
 import com.viaversion.viaversion.api.connection.UserConnection;
 import com.viaversion.viaversion.api.minecraft.data.StructuredData;
+import com.viaversion.viaversion.api.minecraft.data.StructuredDataContainer;
 import com.viaversion.viaversion.api.minecraft.data.StructuredDataKey;
 import com.viaversion.viaversion.api.minecraft.item.Item;
 import com.viaversion.viaversion.api.minecraft.item.data.Enchantments;
+import com.viaversion.viaversion.api.minecraft.item.data.FireworkExplosion;
+import com.viaversion.viaversion.api.minecraft.item.data.PotionContents;
+import com.viaversion.viaversion.api.minecraft.item.data.PotionEffect;
+import com.viaversion.viaversion.api.minecraft.item.data.SuspiciousStewEffect;
+import com.viaversion.viaversion.protocols.v1_20_3to1_20_5.data.Potions1_20_5;
 import net.raphimc.viabedrock.ViaBedrock;
 import net.raphimc.viabedrock.api.util.RegistryUtil;
+import net.raphimc.viabedrock.api.util.TextUtil;
 import net.raphimc.viabedrock.protocol.BedrockProtocol;
+import net.raphimc.viabedrock.protocol.data.enums.DyeColor;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.Enchant_Type;
 import net.raphimc.viabedrock.protocol.model.BedrockItem;
 import net.raphimc.viabedrock.protocol.storage.MapTracker;
 
+import java.util.Arrays;
 import java.util.logging.Level;
 
 public final class ItemDataRewriter {
 
+    // Bedrock item auxiliary values in registry order, with durations in ticks.
+    private static final StewEffect[] STEW_EFFECTS = {
+        new StewEffect("minecraft:night_vision", 100),
+        new StewEffect("minecraft:jump_boost", 100),
+        new StewEffect("minecraft:weakness", 140),
+        new StewEffect("minecraft:blindness", 140),
+        new StewEffect("minecraft:poison", 220),
+        new StewEffect("minecraft:saturation", 6),
+        new StewEffect("minecraft:saturation", 6),
+        new StewEffect("minecraft:fire_resistance", 60),
+        new StewEffect("minecraft:regeneration", 140),
+        new StewEffect("minecraft:wither", 140),
+        new StewEffect("minecraft:night_vision", 100),
+        new StewEffect("minecraft:blindness", 140),
+        new StewEffect("minecraft:nausea", 140)
+    };
+
+    static boolean hasMetadataComponent(final String identifier, final int metadata) {
+        return switch (identifier) {
+            case "minecraft:suspicious_stew" -> metadata >= 0 && metadata < STEW_EFFECTS.length;
+            case "minecraft:firework_star" -> DyeColor.getByBedrockId(metadata) != null;
+            default -> false;
+        };
+    }
+
+    static void applyMappedPotion(final StructuredDataContainer data, final CompoundTag tag) {
+        if (tag == null || !(tag.get("Potion") instanceof StringTag potion)) {
+            return;
+        }
+        final int potionId = Potions1_20_5.keyToId(potion.getValue());
+        if (potionId >= 0) {
+            data.set(StructuredDataKey.POTION_CONTENTS1_21_2, new PotionContents(potionId, null, new PotionEffect[0]));
+        } else if (potion.getValue().equals("minecraft:freezing") || potion.getValue().equals("minecraft:long_freezing")) {
+            // Java 26.3 has no Freezing effect registry entry. The Bedrock server applies the effect.
+            data.set(StructuredDataKey.POTION_CONTENTS1_21_2, new PotionContents(null, 0x98DFF4, new PotionEffect[0], potion.getValue()));
+            if (potion.getValue().equals("minecraft:long_freezing")) {
+                data.set(StructuredDataKey.LORE, new Tag[]{TextUtil.stringToNbt("§7Extended")});
+            }
+        }
+    }
+
     // BedrockTag can be null
-    public static void handleItem(final UserConnection user, final BedrockItem bedrockItem, final CompoundTag bedrockTag, final Item javaItem) {
+    public static void handleItem(final UserConnection user, final BedrockItem bedrockItem, final String identifier, final CompoundTag bedrockTag, final Item javaItem) {
+        final int metadata = Short.toUnsignedInt(bedrockItem.data());
+        if (identifier.equals("minecraft:suspicious_stew") && hasMetadataComponent(identifier, metadata)) {
+            final StewEffect effect = STEW_EFFECTS[metadata];
+            final int effectId = BedrockProtocol.MAPPINGS.getJavaEffects().get(effect.identifier());
+            javaItem.dataContainer().set(StructuredDataKey.SUSPICIOUS_STEW_EFFECTS, new SuspiciousStewEffect[]{new SuspiciousStewEffect(effectId, effect.duration())});
+        } else if (identifier.equals("minecraft:firework_star")) {
+            final CompoundTag explosion = bedrockTag != null ? bedrockTag.getCompoundTag("FireworksItem") : null;
+            final DyeColor defaultColor = DyeColor.getByBedrockId(metadata);
+            if (explosion != null || defaultColor != null) {
+                javaItem.dataContainer().set(StructuredDataKey.FIREWORK_EXPLOSION, rewriteFireworkExplosion(explosion, defaultColor));
+            }
+        }
 
         if (bedrockTag != null) {
+
+            if (bedrockTag.get("Trim") instanceof CompoundTag trim) {
+                ArmorTrimRewriter.rewrite(user, trim, javaItem);
+            }
 
             if (bedrockTag.get("Damage") instanceof NumberTag durability) {
                 javaItem.dataContainer().set(StructuredDataKey.DAMAGE, durability.asInt());
@@ -95,7 +161,38 @@ public final class ItemDataRewriter {
         }
     }
 
+    private static FireworkExplosion rewriteFireworkExplosion(final CompoundTag explosion, final DyeColor defaultColor) {
+        final int[] defaultColors = defaultColor == null ? new int[0] : new int[]{defaultColor.fireworkColor()};
+        if (explosion == null) {
+            return new FireworkExplosion(0, defaultColors, new int[0], false, false);
+        }
+        final int shape = Byte.toUnsignedInt(explosion.getByte("FireworkType", (byte) 0));
+        return new FireworkExplosion(shape < FireworkExplosion.SHAPES.length ? shape : 0,
+            rewriteFireworkColors(explosion.getByteArrayTag("FireworkColor"), defaultColors),
+            rewriteFireworkColors(explosion.getByteArrayTag("FireworkFade"), new int[0]),
+            explosion.getBoolean("FireworkTrail", false), explosion.getBoolean("FireworkFlicker", false));
+    }
+
+    private static int[] rewriteFireworkColors(final ByteArrayTag colors, final int[] fallback) {
+        if (colors == null) {
+            return fallback;
+        }
+        final byte[] value = colors.getValue();
+        final int[] rewritten = new int[value.length];
+        int size = 0;
+        for (byte color : value) {
+            final DyeColor dye = DyeColor.getByBedrockId(color);
+            if (dye != null) {
+                rewritten[size++] = dye.fireworkColor();
+            }
+        }
+        return size == value.length ? rewritten : Arrays.copyOf(rewritten, size);
+    }
+
     private ItemDataRewriter() {
+    }
+
+    private record StewEffect(String identifier, int duration) {
     }
 
 }

@@ -59,9 +59,12 @@ import net.raphimc.viabedrock.ViaBedrock;
 import net.raphimc.viabedrock.api.chunk.BedrockBlockEntity;
 import net.raphimc.viabedrock.api.model.container.ChestContainer;
 import net.raphimc.viabedrock.api.model.container.Container;
+import net.raphimc.viabedrock.api.model.container.FurnaceContainer;
 import net.raphimc.viabedrock.api.model.container.MenuContainer;
 import net.raphimc.viabedrock.api.model.container.MerchantContainer;
+import net.raphimc.viabedrock.api.model.container.SmithingContainer;
 import net.raphimc.viabedrock.api.model.container.StationContainer;
+import net.raphimc.viabedrock.api.model.container.StonecutterContainer;
 import net.raphimc.viabedrock.api.model.container.WorkbenchContainer;
 import net.raphimc.viabedrock.api.model.container.player.InventoryContainer;
 import net.raphimc.viabedrock.api.model.entity.Entity;
@@ -94,7 +97,7 @@ public final class InventoryPackets {
             try {
                 final InventoryTracker inventory = wrapper.user().get(InventoryTracker.class);
                 inventory.getCraftingRecipes().read(data, wrapper.user().get(ItemRewriter.class));
-                inventory.getRecipeBook().synchronize(false);
+                inventory.getRecipeBook().updateRecipes();
                 final Container current = inventory.getCurrentContainer();
                 if (current instanceof WorkbenchContainer || current instanceof InventoryContainer) {
                     PacketFactory.sendJavaContainerSetContent(wrapper.user(), current);
@@ -155,12 +158,63 @@ public final class InventoryPackets {
                     }
                     inventoryTracker.setCurrentContainer(new ChestContainer(wrapper.user(), containerId, title, position, 0));
                 }
+                case FURNACE, BLAST_FURNACE, SMOKER -> {
+                    final BedrockBlockEntity blockEntity = wrapper.user().get(ChunkTracker.class).getBlockEntity(position);
+                    final TextComponent title = blockEntity != null && blockEntity.tag().get("CustomName") instanceof StringTag customName
+                        ? TextUtil.stringToTextComponent(wrapper.user().get(ResourcePackStorage.class).getTexts().translate(customName.getValue())) : null;
+                    final FurnaceContainer furnace = new FurnaceContainer(wrapper.user(), containerId, type, title, position);
+                    inventoryTracker.setCurrentContainer(furnace);
+                    sendOpenScreen(wrapper.user(), furnace);
+                    PacketFactory.sendJavaContainerSetContent(wrapper.user(), furnace);
+                    final PacketWrapper data = PacketWrapper.create(ClientboundPackets26_3.CONTAINER_SET_DATA, wrapper.user());
+                    writeContainerData(data, furnace, (short) 3, furnace.cookingDuration());
+                    data.send(BedrockProtocol.class);
+                }
+                case STONECUTTER, SMITHING_TABLE -> {
+                    final StationContainer station = type == ContainerType.STONECUTTER ? new StonecutterContainer(wrapper.user(), containerId, position)
+                        : new SmithingContainer(wrapper.user(), containerId, position);
+                    inventoryTracker.setCurrentContainer(station);
+                    sendOpenScreen(wrapper.user(), station);
+                    PacketFactory.sendJavaContainerSetContent(wrapper.user(), station);
+                }
                 case NONE, CAULDRON, JUKEBOX, ARMOR, HAND, HUD, DECORATED_POT -> { // Bedrock client can't open these containers
                 }
                 default -> {
                     ViaBedrock.getPlatform().getLogger().log(Level.WARNING, "Tried to open unimplemented container: " + type);
                     PacketFactory.sendBedrockContainerClose(wrapper.user(), containerId, ContainerType.NONE);
                 }
+            }
+        });
+        protocol.registerClientbound(ClientboundBedrockPackets.CONTAINER_SET_DATA, ClientboundPackets26_3.CONTAINER_SET_DATA, wrapper -> {
+            final byte containerId = wrapper.read(Types.BYTE);
+            final int property = wrapper.read(BedrockTypes.VAR_INT);
+            final int value = wrapper.read(BedrockTypes.VAR_INT);
+            final Container current = wrapper.user().get(InventoryTracker.class).getCurrentContainer();
+            if (!(current instanceof FurnaceContainer furnace) || furnace.containerId() != containerId) {
+                wrapper.cancel();
+                return;
+            }
+            final short javaProperty = switch (property) {
+                case 0 -> 2; // Cook progress.
+                case 1 -> 0; // Fuel remaining.
+                case 2 -> 1; // Fuel duration.
+                default -> -1;
+            };
+            if (javaProperty == -1) {
+                wrapper.cancel();
+                return;
+            }
+            writeContainerData(wrapper, furnace, javaProperty, value);
+        });
+        protocol.registerClientbound(ClientboundBedrockPackets.STONECUTTER_SET_RECIPE, null, wrapper -> {
+            wrapper.cancel();
+            final long playerId = wrapper.read(BedrockTypes.VAR_LONG);
+            final byte containerId = wrapper.read(Types.BYTE);
+            final int recipeIndex = wrapper.read(BedrockTypes.VAR_INT);
+            final Container current = wrapper.user().get(InventoryTracker.class).getCurrentContainer();
+            if (current instanceof StonecutterContainer stonecutter && stonecutter.containerId() == containerId
+                && wrapper.user().get(EntityTracker.class).getClientPlayer().uniqueId() == playerId) {
+                stonecutter.selectBedrockRecipe(recipeIndex);
             }
         });
         protocol.registerClientbound(ClientboundBedrockPackets.UPDATE_TRADE, ClientboundPackets26_3.MERCHANT_OFFERS, wrapper -> {
@@ -476,6 +530,12 @@ public final class InventoryPackets {
         protocol.registerServerbound(ServerboundPackets26_3.CONTAINER_CLICK, null, wrapper -> {
             wrapper.user().get(InventoryTracker.class).getStackRequests().handleClick(wrapper);
         });
+        protocol.registerServerbound(ServerboundPackets26_3.CONTAINER_BUTTON_CLICK, null, wrapper -> {
+            wrapper.cancel();
+            final int containerId = wrapper.read(Types.VAR_INT);
+            final int button = wrapper.read(Types.VAR_INT);
+            wrapper.user().get(InventoryTracker.class).getStackRequests().selectStonecutter(containerId, button);
+        });
         protocol.registerServerbound(ServerboundPackets26_3.PLACE_RECIPE, null, wrapper -> {
             wrapper.cancel();
             final int containerId = wrapper.read(Types.VAR_INT);
@@ -592,6 +652,12 @@ public final class InventoryPackets {
         openScreen.write(Types.VAR_INT, menu.javaMenuType());
         openScreen.write(Types.TAG, TextUtil.textComponentToNbt(menu.title()));
         openScreen.send(BedrockProtocol.class);
+    }
+
+    private static void writeContainerData(final PacketWrapper packet, final Container container, final short property, final int value) {
+        packet.write(Types.VAR_INT, Byte.toUnsignedInt(container.javaContainerId()));
+        packet.write(Types.SHORT, property);
+        packet.write(Types.SHORT, (short) Math.max(0, Math.min(Short.MAX_VALUE, value)));
     }
 
     private static void addTextToDialog(final UserConnection userConnection, final Dialog dialog, final String text) {

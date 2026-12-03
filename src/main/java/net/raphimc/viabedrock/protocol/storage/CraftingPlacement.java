@@ -23,7 +23,9 @@ import net.raphimc.viabedrock.protocol.rewriter.ItemRewriter;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.List;
+import java.util.stream.IntStream;
 
 final class CraftingPlacement {
 
@@ -51,7 +53,7 @@ final class CraftingPlacement {
             currentSets = Integer.MAX_VALUE;
             for (int i = 0; i < matched.length; i++) {
                 if (matched[i] > 0) {
-                    currentSets = Math.min(currentSets, current[i].amount());
+                    currentSets = Math.min(currentSets, current[i].amount() / matched[i]);
                 }
             }
         }
@@ -82,9 +84,9 @@ final class CraftingPlacement {
             if (recipe.inputs().get(i).empty()) {
                 continue;
             }
-            final Supply supply = supplies.get(assignment[ingredient++]);
+            final Supply supply = supplies.get(assignment[ingredient]);
             final InventoryClick.Slot destination = grid[offset + i / width * gridWidth + i % width];
-            int remaining = amount;
+            int remaining = amount * ingredients.get(ingredient++).count();
             for (InventoryClick.Slot source : supply.slots) {
                 final int count = Math.min(InventoryClick.amount(plan.item(source)), remaining);
                 if (count > 0 && !plan.transfer(source, destination, count)) {
@@ -118,9 +120,18 @@ final class CraftingPlacement {
     }
 
     private static int[] findAssignment(final List<CraftingRecipes.Ingredient> ingredients, final List<Supply> supplies, final int amount) {
-        final int[] capacity = supplies.stream().mapToInt(supply -> amount <= supply.stackLimit ? supply.count / amount : 0).toArray();
         final int[] assignment = new int[ingredients.size()];
         Arrays.fill(assignment, -1);
+        final int units = amount * ingredients.get(0).count();
+        if (ingredients.stream().anyMatch(ingredient -> ingredient.count() != ingredients.get(0).count())) {
+            final int[] remaining = supplies.stream().mapToInt(supply -> supply.count).toArray();
+            final int[] required = ingredients.stream().mapToInt(input -> input.count() * amount).toArray();
+            final int[] order = IntStream.range(0, required.length).boxed().sorted(Comparator.comparingInt((Integer i) -> required[i]).reversed())
+                .mapToInt(Integer::intValue).toArray();
+            return assignCounts(0, order, ingredients, supplies, required, remaining, assignment) ? assignment : null;
+        }
+
+        final int[] capacity = supplies.stream().mapToInt(supply -> units <= supply.stackLimit ? supply.count / units : 0).toArray();
         for (int i = 0; i < ingredients.size(); i++) {
             if (!assign(i, ingredients, supplies, capacity, assignment, new boolean[supplies.size()])) {
                 return null;
@@ -129,11 +140,33 @@ final class CraftingPlacement {
         return assignment;
     }
 
+    private static boolean assignCounts(final int index, final int[] order, final List<CraftingRecipes.Ingredient> ingredients, final List<Supply> supplies,
+                                        final int[] required, final int[] remaining, final int[] assignment) {
+        if (index == order.length) {
+            return true;
+        }
+        final int ingredient = order[index];
+        final int count = required[ingredient];
+        for (int i = 0; i < supplies.size(); i++) {
+            final Supply supply = supplies.get(i);
+            if (count > remaining[i] || count > supply.stackLimit || !ingredients.get(ingredient).accepts(supply.item)) {
+                continue;
+            }
+            remaining[i] -= count;
+            assignment[ingredient] = i;
+            if (assignCounts(index + 1, order, ingredients, supplies, required, remaining, assignment)) {
+                return true;
+            }
+            remaining[i] += count;
+        }
+        return false;
+    }
+
     // Reassign earlier ingredients when they can use an alternative that a later ingredient cannot.
     private static boolean assign(final int ingredient, final List<CraftingRecipes.Ingredient> ingredients, final List<Supply> supplies,
                                   final int[] capacity, final int[] assignment, final boolean[] visited) {
         for (int i = 0; i < supplies.size(); i++) {
-            if (visited[i] || capacity[i] == 0 || !ingredients.get(ingredient).matches(supplies.get(i).item)) {
+            if (visited[i] || capacity[i] == 0 || !ingredients.get(ingredient).accepts(supplies.get(i).item)) {
                 continue;
             }
             visited[i] = true;

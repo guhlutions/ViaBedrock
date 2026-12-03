@@ -22,6 +22,7 @@ import com.viaversion.viaversion.api.protocol.packet.PacketWrapper;
 import com.viaversion.viaversion.api.type.Types;
 import net.raphimc.viabedrock.api.model.container.ChestContainer;
 import net.raphimc.viabedrock.api.model.container.Container;
+import net.raphimc.viabedrock.api.model.container.FurnaceContainer;
 import net.raphimc.viabedrock.api.model.container.InventoryStation;
 import net.raphimc.viabedrock.api.model.container.MenuContainer;
 import net.raphimc.viabedrock.api.model.container.MerchantContainer;
@@ -165,6 +166,9 @@ record InventoryClick(int containerId, int slot, int button, ContainerInput inpu
         if (clicked == null) {
             return false;
         }
+        if (clicked.isFurnaceResult()) {
+            return plan.transfer(clicked, cursor, amount(this.carriedItem) - held);
+        }
         if (held == 0) {
             final int count = amount(clicked.item());
             return plan.transfer(clicked, cursor, this.button == 0 ? count : (count + 1) / 2);
@@ -246,6 +250,10 @@ record InventoryClick(int containerId, int slot, int button, ContainerInput inpu
         return new Slot(station.hud(), slot, station.layout().inputs().get(input), slot);
     }
 
+    static Slot furnaceSlot(final FurnaceContainer furnace, final int slot) {
+        return new Slot(furnace, slot, furnace.stackContainer(slot), slot);
+    }
+
     private static boolean isResultSlot(final Container screen, final int slot) {
         return screen instanceof InventoryStation station && slot == station.layout().resultSlot();
     }
@@ -270,6 +278,9 @@ record InventoryClick(int containerId, int slot, int button, ContainerInput inpu
             }
         } else if (screen instanceof MenuContainer menu && menu.isReady() && javaSlot >= 0) {
             if (javaSlot < menu.menuSize()) {
+                if (menu instanceof FurnaceContainer furnace) {
+                    return furnaceSlot(furnace, javaSlot);
+                }
                 return menu instanceof ChestContainer ? new Slot(menu, javaSlot, ContainerEnumName.LevelEntityContainer, javaSlot) : null;
             }
             final int slot = javaSlot - menu.menuSize();
@@ -312,6 +323,10 @@ record InventoryClick(int containerId, int slot, int button, ContainerInput inpu
             return this.container.getItem(this.index);
         }
 
+        boolean isFurnaceResult() {
+            return this.container instanceof FurnaceContainer && this.index == FurnaceContainer.RESULT_SLOT;
+        }
+
     }
 
     record SlotReference(ContainerEnumName name, int networkIndex, int stackId) {
@@ -343,7 +358,7 @@ record InventoryClick(int containerId, int slot, int button, ContainerInput inpu
         boolean transfer(final Slot source, final Slot destination, final int count) {
             final BedrockItem from = this.item(source);
             final BedrockItem to = this.item(destination);
-            if (source.equals(destination) || count <= 0 || count > amount(from) || count + amount(to) > 255 || (!to.isEmpty() && !canStack(from, to))) {
+            if (source.equals(destination) || destination.isFurnaceResult() || count <= 0 || count > amount(from) || count + amount(to) > 255 || (!to.isEmpty() && !canStack(from, to))) {
                 return false;
             }
             final ItemStackRequestActionType type = destination.name == ContainerEnumName.CursorContainer ? ItemStackRequestActionType.Take : ItemStackRequestActionType.Place;
@@ -356,7 +371,7 @@ record InventoryClick(int containerId, int slot, int button, ContainerInput inpu
         }
 
         boolean swap(final Slot source, final Slot destination) {
-            if (!this.add(ItemStackRequestActionType.Swap, source, destination, 0)) {
+            if (source.isFurnaceResult() || destination.isFurnaceResult() || !this.add(ItemStackRequestActionType.Swap, source, destination, 0)) {
                 return false;
             }
             final BedrockItem from = this.item(source);

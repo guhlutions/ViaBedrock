@@ -28,6 +28,7 @@ import net.raphimc.viabedrock.api.util.FileSystemUtil;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.function.ObjIntConsumer;
 import java.util.logging.Level;
 
 public class ItemUpgrader {
@@ -60,6 +61,15 @@ public class ItemUpgrader {
             return null;
         }
         return metas.get(data);
+    }
+
+    public void forEachMetadataVariant(final String identifier, final ObjIntConsumer<String> consumer) {
+        final Int2ObjectMap<String> variants = this.remappedMetas.get(identifier);
+        if (variants != null) {
+            for (Int2ObjectMap.Entry<String> variant : variants.int2ObjectEntrySet()) {
+                consumer.accept(variant.getValue(), variant.getIntKey());
+            }
+        }
     }
 
 }

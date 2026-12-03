@@ -44,7 +44,8 @@ Here is an overview of the current and planned features in ViaBedrock.
 - [x] Movement
 - [ ] Client-Authoritative Inventory
 - [ ] Server-Authoritative Inventory
-- [x] Crafting recipe book for the player inventory and crafting table
+- [x] Java recipe book categories for the player inventory, crafting table, furnace, blast furnace and smoker
+- [x] Server-authoritative stonecutter and smithing recipes
 - [x] Basic item data translation
 - [x] Basic block breaking
 - [x] Basic block placing

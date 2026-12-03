@@ -52,7 +52,8 @@ public final class JavaDataEnumGenerator {
         final String versionId = toolArgs.get("version", ProtocolConstants.JAVA_VERSION.getName());
         final Path clientJar = toolArgs.path("client-jar", ToolPaths.PROJECT_ROOT.resolve("run/client-jars/" + versionId + ".jar"));
 
-        final Map<String, ClassNode> classNodes = readClassNodes(downloadClientJar(versionId, clientJar));
+        final Path downloadedClientJar = downloadClientJar(versionId, clientJar);
+        final Map<String, ClassNode> classNodes = readClassNodes(downloadedClientJar);
 
         final CodeGen codeGen = new CodeGen(ToolPaths.MAIN_JAVA.toFile(), "net.raphimc.viabedrock.protocol.data.enums.java.generated");
 
@@ -74,6 +75,7 @@ public final class JavaDataEnumGenerator {
         codeGen.addType(extractFromFieldsWithId("TeamVisibility", classNodes.get("net.minecraft.world.scores.Team$Visibility"), 3));
 
         codeGen.generate();
+        RecipeBookCategoryGenerator.generate(downloadedClientJar);
         System.out.println("Generated enums from the " + versionId + " client");
     }
 

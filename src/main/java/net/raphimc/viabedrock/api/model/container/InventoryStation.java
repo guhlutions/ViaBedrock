@@ -24,6 +24,7 @@ import net.raphimc.viabedrock.protocol.model.BedrockItem;
 import net.raphimc.viabedrock.protocol.rewriter.ItemRewriter;
 
 import java.util.List;
+import java.util.stream.IntStream;
 
 public interface InventoryStation {
 
@@ -45,7 +46,15 @@ public interface InventoryStation {
         items[layout.resultSlot()] = rewriter.javaItem(result != null ? result.outputs().get(0) : BedrockItem.empty());
     }
 
-    record Layout(int firstHudInput, int firstJavaInput, int resultSlot, List<ContainerEnumName> inputs) {
+    record Layout(List<Integer> hudSlots, int firstJavaInput, int resultSlot, List<ContainerEnumName> inputs) {
+
+        public Layout(final int firstHudInput, final int firstJavaInput, final int resultSlot, final List<ContainerEnumName> inputs) {
+            this(IntStream.range(firstHudInput, firstHudInput + inputs.size()).boxed().toList(), firstJavaInput, resultSlot, inputs);
+        }
+
+        public int firstHudInput() {
+            return this.hudSlots.get(0);
+        }
 
         public int inputIndex(final int javaSlot) {
             final int index = javaSlot - this.firstJavaInput;
@@ -53,11 +62,11 @@ public interface InventoryStation {
         }
 
         public int hudSlot(final int input) {
-            return this.firstHudInput + input;
+            return this.hudSlots.get(input);
         }
 
         public boolean hasHudSlot(final int slot) {
-            return slot >= this.firstHudInput && slot < this.firstHudInput + this.inputs.size();
+            return this.hudSlots.contains(slot);
         }
 
     }

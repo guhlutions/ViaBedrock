@@ -22,9 +22,11 @@ import com.viaversion.viaversion.api.protocol.packet.PacketWrapper;
 import com.viaversion.viaversion.api.type.Types;
 import net.raphimc.viabedrock.ViaBedrock;
 import net.raphimc.viabedrock.api.model.container.Container;
+import net.raphimc.viabedrock.api.model.container.FurnaceContainer;
 import net.raphimc.viabedrock.api.model.container.InventoryStation;
 import net.raphimc.viabedrock.api.model.container.MenuContainer;
 import net.raphimc.viabedrock.api.model.container.MerchantContainer;
+import net.raphimc.viabedrock.api.model.container.StonecutterContainer;
 import net.raphimc.viabedrock.api.model.container.WorkbenchContainer;
 import net.raphimc.viabedrock.api.model.container.player.InventoryContainer;
 import net.raphimc.viabedrock.api.util.PacketFactory;
@@ -95,15 +97,25 @@ public final class InventoryStackRequests {
         }
         this.queuePlayerAction(new MenuAction(containerId, (screen, plan) -> {
             final CraftingRecipeBook.Display display = book.display(recipeId);
-            if (display == null || !(screen instanceof InventoryStation station)) {
+            if (display == null) {
                 return true;
             }
-            final int gridWidth = screen instanceof InventoryContainer ? 2 : screen instanceof WorkbenchContainer ? 3 : 0;
-            if (!display.recipe().fits(gridWidth)) {
-                return true;
-            }
+            final CraftingRecipes.Recipe recipe = display.recipe();
+            final ItemRewriter rewriter = this.user.get(ItemRewriter.class);
             final InventoryClick.Plan placement = new InventoryClick.Plan(plan.requestId);
-            if (CraftingPlacement.place(this.inventory, this.user.get(ItemRewriter.class), station, gridWidth, display.recipe(), useMaxItems, placement)) {
+            final boolean placed;
+            if (screen instanceof FurnaceContainer furnace && furnace.recipeStation().equals(recipe.station())) {
+                placed = FurnacePlacement.place(this.inventory, rewriter, furnace, recipe, useMaxItems, placement);
+            } else if (screen instanceof InventoryStation station && recipe.isCrafting()) {
+                final int gridWidth = screen instanceof InventoryContainer ? 2 : screen instanceof WorkbenchContainer ? 3 : 0;
+                if (!recipe.fits(gridWidth)) {
+                    return true;
+                }
+                placed = CraftingPlacement.place(this.inventory, rewriter, station, gridWidth, recipe, useMaxItems, placement);
+            } else {
+                return true;
+            }
+            if (placed) {
                 plan.actions.addAll(placement.actions);
                 plan.changes.putAll(placement.changes);
             } else if (placement.missingStackId) {
@@ -154,6 +166,18 @@ public final class InventoryStackRequests {
         this.clicks.addLast(new MenuAction(Byte.toUnsignedInt(merchant.javaContainerId()),
             (screen, plan) -> screen == merchant && this.fillTrade(merchant, index, plan)));
         this.drainClicks(true);
+    }
+
+    public void selectStonecutter(final int containerId, final int button) {
+        if (!(this.inventory.getCurrentContainer() instanceof StonecutterContainer stonecutter)) {
+            return;
+        }
+        this.queuePlayerAction(new MenuAction(containerId, (screen, plan) -> {
+            if (screen == stonecutter) {
+                stonecutter.selectJavaRecipe(button);
+            }
+            return true;
+        }));
     }
 
     private boolean fillTrade(final MerchantContainer merchant, final int index, final InventoryClick.Plan plan) {

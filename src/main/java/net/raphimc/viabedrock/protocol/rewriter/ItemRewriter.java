@@ -104,7 +104,7 @@ public class ItemRewriter extends StoredObject {
             final IntSortedSet validBlockStates = validBlockItemStates(blockStateRewriter, identifier);
             if (validBlockStates != null) {
                 this.blockItemValidBlockStates.put(this.items.get(identifier).intValue(), validBlockStates);
-            } else {
+            } else if (unanimousBlockItemMapping(BedrockProtocol.MAPPINGS.getBedrockToJavaBlockItems().get(identifier)) == null) {
                 Via.getPlatform().getLogger().log(Level.WARNING, "Missing block for block item: " + identifier);
             }
         }
@@ -140,10 +140,15 @@ public class ItemRewriter extends StoredObject {
         final BedrockMappingData.JavaItemMapping javaItemMapping;
         final Map<BlockState, BedrockMappingData.JavaItemMapping> blockItemMappings = BedrockProtocol.MAPPINGS.getBedrockToJavaBlockItems().get(identifier);
         if (blockItemMappings != null) {
-            if (bedrockItem.blockRuntimeId() == 0) { // Manually constructed items might not have a valid block state set
-                this.setDefaultBlockState(bedrockItem);
+            if (bedrockItem.blockRuntimeId() == 0 && !this.blockItemValidBlockStates.containsKey(bedrockItem.identifier())) {
+                // Gated block items can lack runtime states even though their item mapping is defined.
+                javaItemMapping = unanimousBlockItemMapping(blockItemMappings);
+            } else {
+                if (bedrockItem.blockRuntimeId() == 0) { // Manually constructed items may lack a runtime state.
+                    this.setDefaultBlockState(bedrockItem);
+                }
+                javaItemMapping = blockItemMappings.get(this.user().get(BlockStateRewriter.class).blockState(bedrockItem.blockRuntimeId()));
             }
-            javaItemMapping = blockItemMappings.get(this.user().get(BlockStateRewriter.class).blockState(bedrockItem.blockRuntimeId()));
         } else {
             final int meta = bedrockItem.data() & 0xFFFF;
             final String newIdentifier = BedrockProtocol.MAPPINGS.getBedrockItemUpgrader().upgradeMetaItem(identifier, meta);
@@ -153,7 +158,7 @@ public class ItemRewriter extends StoredObject {
                 final Map<Integer, BedrockMappingData.JavaItemMapping> metaItemMappings = BedrockProtocol.MAPPINGS.getBedrockToJavaMetaItems().get(identifier);
                 if (metaItemMappings != null) {
                     if (!metaItemMappings.containsKey(meta)) {
-                        if (metaItemMappings.size() != 1 || meta != 0) {
+                        if ((metaItemMappings.size() != 1 || meta != 0) && !ItemDataRewriter.hasMetadataComponent(identifier, meta)) {
                             ViaBedrock.getPlatform().getLogger().log(Level.WARNING, "Missing meta: " + meta + " for item: " + identifier);
                         }
                         javaItemMapping = metaItemMappings.get(null);
@@ -169,15 +174,12 @@ public class ItemRewriter extends StoredObject {
         final Item javaItem;
         if (javaItemMapping != null) {
             final StructuredDataContainer data = ProtocolConstants.createStructuredDataContainer();
-            if (javaItemMapping.overrideTag() != null) {
-                // javaTag.setValue(this.overrideTag.copy().getValue());
-                // TODO: Update: Fix this
-            }
             if (javaItemMapping.name() != null) {
                 final ResourcePackStorage resourcePackStorage = this.user().get(ResourcePackStorage.class);
                 data.set(StructuredDataKey.ITEM_NAME, TextUtil.stringToNbt(resourcePackStorage.getTexts().get(javaItemMapping.name())));
                 data.set(StructuredDataKey.LORE, new Tag[]{TextUtil.stringToNbt("§7[ViaBedrock] Mapped item: " + identifier)});
             }
+            ItemDataRewriter.applyMappedPotion(data, javaItemMapping.overrideTag());
             javaItem = new StructuredItem(javaItemMapping.id(), bedrockItem.amount(), data);
         } else {
             final ResourcePackStorage resourcePackStorage = this.user().get(ResourcePackStorage.class);
@@ -218,7 +220,7 @@ public class ItemRewriter extends StoredObject {
             }
         }
 
-        ItemDataRewriter.handleItem(this.user(), bedrockItem, bedrockTag, javaItem);
+        ItemDataRewriter.handleItem(this.user(), bedrockItem, identifier, bedrockTag, javaItem);
 
         final String tag = BedrockProtocol.MAPPINGS.getBedrockCustomItemTags().get(identifier);
         if (ITEM_NBT_REWRITERS.containsKey(tag)) {
@@ -237,15 +239,24 @@ public class ItemRewriter extends StoredObject {
 
         final BlockStateRewriter blocks = this.user().get(BlockStateRewriter.class);
         final IntSortedSet states = validBlockItemStates(blocks, identifier);
-        if (states != null) {
-            for (int state : states) {
-                final BedrockMappingData.JavaItemMapping mapping = mappings.get(blocks.blockState(state));
-                if (mapping != null) {
-                    return mapping;
-                }
+        if (states == null) {
+            return unanimousBlockItemMapping(mappings);
+        }
+        for (int state : states) {
+            final BedrockMappingData.JavaItemMapping mapping = mappings.get(blocks.blockState(state));
+            if (mapping != null) {
+                return mapping;
             }
         }
         return null;
+    }
+
+    private static BedrockMappingData.JavaItemMapping unanimousBlockItemMapping(final Map<BlockState, BedrockMappingData.JavaItemMapping> mappings) {
+        if (mappings == null || mappings.isEmpty()) {
+            return null;
+        }
+        final BedrockMappingData.JavaItemMapping first = mappings.values().iterator().next();
+        return mappings.values().stream().allMatch(first::equals) ? first : null;
     }
 
     public CompoundTag javaItem(final CompoundTag bedrockTag) {

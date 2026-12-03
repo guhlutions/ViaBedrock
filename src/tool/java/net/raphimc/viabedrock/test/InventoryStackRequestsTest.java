@@ -95,6 +95,7 @@ import net.raphimc.viabedrock.protocol.types.entitydata.EntityDataTypesBedrock;
 import net.raphimc.viabedrock.tool.ToolPlatform;
 
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -166,7 +167,24 @@ public final class InventoryStackRequestsTest extends UserConnectionImpl impleme
                 test.workbenchRecipeBook();
             }
             try (InventoryStackRequestsTest test = new InventoryStackRequestsTest(protocol)) {
+                test.craftingTabsAndCountedIngredients();
+            }
+            try (InventoryStackRequestsTest test = new InventoryStackRequestsTest(protocol)) {
+                test.mapCloningRecipe();
+            }
+            try (InventoryStackRequestsTest test = new InventoryStackRequestsTest(protocol)) {
                 test.workbench();
+            }
+            for (ContainerType type : List.of(ContainerType.FURNACE, ContainerType.BLAST_FURNACE, ContainerType.SMOKER)) {
+                try (InventoryStackRequestsTest test = new InventoryStackRequestsTest(protocol)) {
+                    test.furnaceRecipeBook(type);
+                }
+            }
+            try (InventoryStackRequestsTest test = new InventoryStackRequestsTest(protocol)) {
+                test.stonecutterRecipes();
+            }
+            try (InventoryStackRequestsTest test = new InventoryStackRequestsTest(protocol)) {
+                test.smithingRecipes();
             }
             try (InventoryStackRequestsTest test = new InventoryStackRequestsTest(protocol)) {
                 test.merchant();
@@ -218,7 +236,8 @@ public final class InventoryStackRequestsTest extends UserConnectionImpl impleme
         return new ItemEntry[]{
             itemEntry("diamond", BEDROCK_DIAMOND), itemEntry("emerald", BEDROCK_EMERALD), itemEntry("oak_planks", BEDROCK_PLANKS),
             itemEntry("spruce_planks", BEDROCK_SPRUCE_PLANKS),
-            itemEntry("wool", 792), itemEntry("log", 794),
+            itemEntry("wool", 792), itemEntry("log", 794), itemEntry("red_wool", -556), itemEntry("spruce_log", -569),
+            itemEntry("filled_map", 423), itemEntry("empty_map", 526),
             itemEntry("stick", BEDROCK_STICK), itemEntry("bucket", BEDROCK_BUCKET), itemEntry("crafting_table", BEDROCK_CRAFTING_TABLE),
             itemEntry("wooden_pickaxe", BEDROCK_WOODEN_PICKAXE)
         };
@@ -411,6 +430,9 @@ public final class InventoryStackRequestsTest extends UserConnectionImpl impleme
         ingredients[0] = new BedrockItem(BEDROCK_DIAMOND);
         ingredients[1] = new BedrockItem(BEDROCK_EMERALD);
         check(this.inventory.getCraftingRecipes().match(ingredients, 3) != null, "The pre-login crafting data was discarded");
+        final BedrockItem[] modernIngredients = {new BedrockItem(-556), new BedrockItem(-569), BedrockItem.empty(), BedrockItem.empty()};
+        final var legacyRecipe = this.inventory.getCraftingRecipes().match(modernIngredients, 2);
+        check(legacyRecipe != null && legacyRecipe.networkId() == 81, "The legacy recipe did not accept the modern block item IDs");
 
         this.receive(Direction.SERVERBOUND, ServerboundConfigurationPackets1_21_9.FINISH_CONFIGURATION, Unpooled.buffer(0));
         this.receiveInventorySlot(ContainerID.CONTAINER_ID_INVENTORY.getValue(), 9, BEDROCK_DIAMOND, 5, 64);
@@ -893,9 +915,14 @@ public final class InventoryStackRequestsTest extends UserConnectionImpl impleme
                         occupied++;
                     }
                 }
-                check(Types.VAR_INT.read(packet) == 5 && !VersionedTypes.V26_3.itemTemplate().read(packet).isEmpty(), "Missing recipe result item");
+                if (id == 78) {
+                    check(Types.VAR_INT.read(packet) == 10 && Types.VAR_INT.read(packet) == 2, "The second crafting output is missing");
+                }
+                for (int result = 0; result < (id == 78 ? 2 : 1); result++) {
+                    check(Types.VAR_INT.read(packet) == 5 && !VersionedTypes.V26_3.itemTemplate().read(packet).isEmpty(), "Missing recipe result item");
+                }
                 check(Types.VAR_INT.read(packet) == 4 && Types.VAR_INT.read(packet) == hashed("minecraft:crafting_table", 1).identifier(), "Incorrect crafting station");
-                check(Types.OPTIONAL_VAR_INT.read(packet) == null && Types.VAR_INT.read(packet) == 3 && packet.readBoolean(), "Invalid crafting category or requirements");
+                check(Types.OPTIONAL_VAR_INT.read(packet) == null && Types.VAR_INT.read(packet) == (id == 80 ? 2 : 3) && packet.readBoolean(), "Invalid crafting category or requirements");
                 final int requirements = Types.VAR_INT.read(packet);
                 check(requirements == occupied, "Crafting requirements did not match occupied slots");
                 for (int i = 0; i < requirements; i++) {
@@ -946,11 +973,15 @@ public final class InventoryStackRequestsTest extends UserConnectionImpl impleme
     }
 
     private static void writeRecipeIngredient(final ByteBuf packet, final String identifier, final int data) {
+        writeRecipeIngredient(packet, identifier, data, 1);
+    }
+
+    private static void writeRecipeIngredient(final ByteBuf packet, final String identifier, final int data, final int count) {
         packet.writeByte(1);
         BedrockTypes.STRING.write(packet, "name");
         BedrockTypes.STRING.write(packet, identifier);
         BedrockTypes.VAR_INT.write(packet, data);
-        BedrockTypes.VAR_INT.write(packet, 1);
+        BedrockTypes.VAR_INT.write(packet, count);
     }
 
     private void expectLegacyBlockRecipe() {
@@ -965,6 +996,264 @@ public final class InventoryStackRequestsTest extends UserConnectionImpl impleme
         } finally {
             packet.release();
         }
+    }
+
+    private void craftingTabsAndCountedIngredients() throws Exception {
+        this.prepareMenus("minecraft:crafting_table");
+        final List<ItemEntry> items = new ArrayList<>(List.of(menuItems()));
+        items.add(itemEntry("lever", 69));
+        items.add(itemEntry("shears", 424));
+        this.put(new ItemRewriter(this, items.toArray(ItemEntry[]::new)));
+        this.put(new GameRulesStorage(this, new GameRule[0]));
+        this.recipeUnlocking(false);
+
+        final ByteBuf data = Unpooled.buffer().writeByte(3);
+        writeShapedRecipe(data, "building_tab", BEDROCK_PLANKS, 4, 82, "S");
+        writeShapedRecipe(data, "redstone_tab", 69, 1, 83, "S");
+        writeShapedRecipe(data, "equipment_tab", 424, 1, 84, "S");
+        data.writeByte(0); // No ordinary shapeless recipes.
+        data.writeByte(1).writeZero(16).writeByte(1); // The next list starts after a client-defined multi recipe.
+        data.writeByte(1); // One user-data shapeless recipe.
+        BedrockTypes.STRING.write(data, "misc_tab");
+        data.writeByte(2);
+        writeRecipeIngredient(data, "minecraft:diamond", 0, 2);
+        writeRecipeIngredient(data, "minecraft:emerald", 0);
+        data.writeByte(1);
+        writeRecipeItem(data, BEDROCK_STICK, 1);
+        writeRecipeEnd(data, false, 85);
+        data.writeZero(6).writeBoolean(true);
+        this.receive(Direction.CLIENTBOUND, ClientboundBedrockPackets.CRAFTING_DATA, data);
+
+        final ByteBuf book = this.expectJava(ClientboundPackets26_3.RECIPE_BOOK_ADD);
+        try {
+            check(Types.VAR_INT.read(book) == 4, "Each crafting category should have one recipe");
+            for (int category = 0; category < 4; category++) {
+                check(Types.VAR_INT.read(book) == 82 + category, "Missing tab recipe");
+                final int type = Types.VAR_INT.read(book);
+                if (category < 3) {
+                    check(type == 1 && Types.VAR_INT.read(book) == 1 && Types.VAR_INT.read(book) == 1 && Types.VAR_INT.read(book) == 1,
+                        "Tab recipe does not fit the inventory grid");
+                    check(Types.VAR_INT.read(book) == 4 && Types.VAR_INT.read(book) == hashed("minecraft:stick", 1).identifier(), "Missing shaped ingredient");
+                } else {
+                    check(type == 0 && Types.VAR_INT.read(book) == 2, "Missing counted shapeless recipe");
+                    check(Types.VAR_INT.read(book) == 5 && VersionedTypes.V26_3.itemTemplate().read(book).amount() == 2, "The counted ingredient displays the wrong amount");
+                    check(Types.VAR_INT.read(book) == 4 && Types.VAR_INT.read(book) == hashed("minecraft:emerald", 1).identifier(), "Missing shapeless ingredient");
+                }
+                check(Types.VAR_INT.read(book) == 5 && !VersionedTypes.V26_3.itemTemplate().read(book).isEmpty(), "Missing tab recipe result");
+                check(Types.VAR_INT.read(book) == 4 && Types.VAR_INT.read(book) == hashed("minecraft:crafting_table", 1).identifier(), "Missing crafting station");
+                check(Types.OPTIONAL_VAR_INT.read(book) == null && Types.VAR_INT.read(book) == category && book.readBoolean(), "Incorrect tab category");
+                final int requirements = Types.VAR_INT.read(book);
+                check(requirements == (category == 3 ? 3 : 1), "Incorrect counted crafting requirements");
+                for (int i = 0; i < requirements; i++) {
+                    check(Types.HOLDER_SET.read(book).ids().length == 1, "Missing ingredient alternative");
+                }
+                check(book.readUnsignedByte() == 0, "Initial recipe displayed an unlock notification");
+            }
+            check(!book.readBoolean() && !book.isReadable(), "Extra tab recipe data");
+        } finally {
+            book.release();
+        }
+
+        this.setItem(14, BEDROCK_DIAMOND, 4, 41);
+        this.setItem(15, BEDROCK_EMERALD, 3, 42);
+        this.placeRecipe(0, 85, true);
+        this.expect(ServerboundBedrockPackets.INTERACT);
+        this.open();
+        check(this.expect(ServerboundBedrockPackets.ITEM_STACK_REQUEST).startsWith("010102010104"), "The recipe did not place four diamonds in one slot");
+        this.accept(-1, Slot.inventory(14, 0, 0), Slot.inventory(15, 1, 43), Slot.crafting(28, 4, 44), Slot.crafting(29, 2, 45));
+        final Item[] contents = this.expectContent(0);
+        check(contents[0].identifier() == hashed("minecraft:stick", 1).identifier() && contents[1].amount() == 4 && contents[2].amount() == 2,
+            "The counted recipe did not put two sets of ingredients into the grid");
+    }
+
+    private void mapCloningRecipe() throws Exception {
+        this.prepareMenus("minecraft:crafting_table");
+        this.put(new GameRulesStorage(this, new GameRule[0]));
+        final ByteBuf data = Unpooled.buffer().writeByte(0).writeByte(0).writeByte(1);
+        BedrockTypes.UUID.write(data, UUID.fromString("85939755-ba10-4d9d-a4cc-efb7a8e943c4"));
+        BedrockTypes.UNSIGNED_VAR_INT.write(data, 86);
+        data.writeZero(8).writeBoolean(true);
+        this.receive(Direction.CLIENTBOUND, ClientboundBedrockPackets.CRAFTING_DATA, data);
+        final ByteBuf book = this.expectJava(ClientboundPackets26_3.RECIPE_BOOK_ADD);
+        try {
+            check(Types.VAR_INT.read(book) == 1 && Types.VAR_INT.read(book) == 86 && Types.VAR_INT.read(book) == 0,
+                "Missing map cloning recipe in the crafting book");
+        } finally {
+            book.release();
+        }
+
+        final CompoundTag mapData = new CompoundTag();
+        mapData.putLong("map_uuid", 1234567L);
+        final BedrockItem original = new BedrockItem(423, (short) 4, (byte) 1, mapData);
+        final BedrockItem[] grid = {original, new BedrockItem(526), BedrockItem.empty(), BedrockItem.empty()};
+        final var copy = this.inventory.getCraftingRecipes().match(grid, 2);
+        check(copy != null && copy.networkId() == 86 && copy.consumption()[0] == 1 && copy.consumption()[1] == 1, "Invalid map cloning request");
+        final BedrockItem maps = copy.outputs().get(0);
+        check(maps.amount() == 2 && maps.data() == original.data() && mapData.equals(maps.tag()), "Map clones lost the original map identity");
+        grid[0] = new BedrockItem(423);
+        check(this.inventory.getCraftingRecipes().match(grid, 2) == null, "The recipe predicted a map that lacked an identity");
+    }
+
+    private void furnaceRecipeBook(final ContainerType type) throws Exception {
+        final String station = switch (type) {
+            case FURNACE -> "furnace";
+            case BLAST_FURNACE -> "blast_furnace";
+            case SMOKER -> "smoker";
+            default -> throw new AssertionError("Unexpected smelter type " + type);
+        };
+        final ContainerEnumName ingredientSlot = switch (type) {
+            case FURNACE -> ContainerEnumName.FurnaceIngredientContainer;
+            case BLAST_FURNACE -> ContainerEnumName.BlastFurnaceIngredientContainer;
+            case SMOKER -> ContainerEnumName.SmokerIngredientContainer;
+            default -> throw new AssertionError("Unexpected smelter type " + type);
+        };
+        this.prepareMenus("minecraft:" + station);
+        this.put(new GameRulesStorage(this, new GameRule[0]));
+        this.recipeUnlocking(false);
+        this.sendStationRecipe(station, "minecraft:diamond", BEDROCK_EMERALD, 82);
+        this.expectJava(ClientboundPackets26_3.UPDATE_RECIPES).release();
+        final ByteBuf book = this.expectJava(ClientboundPackets26_3.RECIPE_BOOK_ADD);
+        try {
+            check(Types.VAR_INT.read(book) == 1 && Types.VAR_INT.read(book) == 82 && Types.VAR_INT.read(book) == 2,
+                "Missing cooking recipe at " + station);
+        } finally {
+            book.release();
+        }
+
+        this.open(7, type);
+        this.expectOpen(7, BedrockProtocol.MAPPINGS.getBedrockToJavaContainers().get(type));
+        check(this.expectContent(7).length == 39, "Invalid furnace menu size");
+        this.expectStationData(7, 3, type == ContainerType.FURNACE ? 200 : 100);
+        final ByteBuf progress = Unpooled.buffer().writeByte(7);
+        BedrockTypes.VAR_INT.write(progress, 0);
+        BedrockTypes.VAR_INT.write(progress, 40);
+        this.receive(Direction.CLIENTBOUND, ClientboundBedrockPackets.CONTAINER_SET_DATA, progress);
+        this.expectStationData(7, 2, 40);
+
+        this.receiveInventorySlot(7, 1, BEDROCK_STICK, 4, 22);
+        this.expectJava(ClientboundPackets26_3.CONTAINER_SET_SLOT).release();
+        this.setItem(11, BEDROCK_DIAMOND, 3, 10);
+        this.placeRecipe(7, 82, true);
+        final String fillRequest = this.expect(ServerboundBedrockPackets.ITEM_STACK_REQUEST);
+        check(fillRequest.startsWith("0101010101031d000b0a000000" + String.format("%02x", ingredientSlot.getValue()) + "0000"),
+            "Recipe placement did not transfer to the input of " + station + ": " + fillRequest);
+        this.accept(-1, Slot.inventory(11, 0, 0), new Slot(ingredientSlot, 0, 3, 12));
+        this.expectContent(0);
+        final Item[] filled = this.expectContent(7);
+        check(filled[0].identifier() == diamond(3).identifier() && filled[0].amount() == 3 && filled[1].amount() == 4,
+            "Recipe placement did not preserve the fuel at " + station);
+
+        this.receiveInventorySlot(7, 2, BEDROCK_EMERALD, 2, 24);
+        this.expectJava(ClientboundPackets26_3.CONTAINER_SET_SLOT).release();
+        this.click(7, 2, 0, ContainerInput.PICKUP, Map.of(2, HashedStructuredItem.empty()), hashed("minecraft:emerald", 2));
+        check(this.expect(ServerboundBedrockPackets.ITEM_STACK_REQUEST).startsWith("0105010000021a0002"),
+            "Withdrawing a furnace result did not use the server-owned output slot");
+        this.accept(-3, new Slot(ContainerEnumName.FurnaceResultContainer, 2, 0, 0), Slot.cursor(2, 25));
+        this.expectContent(0);
+        check(this.expectContent(7)[2].isEmpty() && this.inventory.getHudContainer().getItem(0).amount() == 2,
+            "The furnace result was not moved to the cursor");
+    }
+
+    private void stonecutterRecipes() throws Exception {
+        this.prepareMenus("minecraft:stonecutter_block");
+        this.put(new GameRulesStorage(this, new GameRule[0]));
+        this.sendStationRecipe("stonecutter", "minecraft:oak_planks", BEDROCK_STICK, 83);
+        final ByteBuf recipes = this.expectJava(ClientboundPackets26_3.UPDATE_RECIPES);
+        try {
+            check(Types.VAR_INT.read(recipes) == 0 && Types.VAR_INT.read(recipes) == 1, "Missing stonecutter recipe list");
+        } finally {
+            recipes.release();
+        }
+
+        this.open(7, ContainerType.STONECUTTER);
+        this.expectOpen(7, BedrockProtocol.MAPPINGS.getBedrockToJavaContainers().get(ContainerType.STONECUTTER));
+        check(this.expectContent(7).length == 38, "Invalid stonecutter menu size");
+        this.updateHud(3, BEDROCK_PLANKS, 2, 10);
+        check(this.expectContent(7)[0].amount() == 2, "The stonecutter input did not reach Java slot zero");
+        this.receive(Direction.SERVERBOUND, ServerboundPackets26_3.CONTAINER_BUTTON_CLICK, Unpooled.buffer().writeByte(7).writeByte(0));
+        check(this.expect(ServerboundBedrockPackets.STONECUTTER_SET_RECIPE).equals("0700"), "Unexpected Bedrock stonecutter selection");
+        final HashedStructuredItem stick = hashed("minecraft:stick", 1);
+        check(this.expectContent(7)[1].identifier() == stick.identifier(), "Selecting a stonecutter recipe did not produce the expected preview");
+        this.expectStationData(7, 0, 0);
+        this.click(7, 1, 0, ContainerInput.PICKUP, Map.of(), stick);
+        check(this.expect(ServerboundBedrockPackets.ITEM_STACK_REQUEST).startsWith("0101040a0c5301"), "Invalid server-authoritative stonecutter craft");
+        this.accept(-1, new Slot(ContainerEnumName.StonecutterInputContainer, 3, 1, 11), Slot.cursor(1, 12));
+        this.expectContent(0);
+        check(this.expectContent(7)[0].amount() == 1 && this.inventory.getHudContainer().getItem(0).amount() == 1,
+            "Stonecutter craft did not consume one ingredient and transfer one output");
+    }
+
+    private void smithingRecipes() throws Exception {
+        this.prepareMenus("minecraft:smithing_table");
+        final List<ItemEntry> items = new ArrayList<>(List.of(menuItems()));
+        items.add(itemEntry("netherite_upgrade_smithing_template", 696));
+        items.add(itemEntry("diamond_helmet", 350));
+        items.add(itemEntry("netherite_ingot", 624));
+        items.add(itemEntry("netherite_helmet", 625));
+        this.put(new ItemRewriter(this, items.toArray(ItemEntry[]::new)));
+        this.put(new GameRulesStorage(this, new GameRule[0]));
+        final ByteBuf recipes = Unpooled.buffer().writeZero(6).writeByte(1);
+        BedrockTypes.STRING.write(recipes, "netherite_helmet_smithing");
+        writeRecipeIngredient(recipes, "minecraft:netherite_upgrade_smithing_template", 0);
+        writeRecipeIngredient(recipes, "minecraft:diamond_helmet", 0);
+        writeRecipeIngredient(recipes, "minecraft:netherite_ingot", 0);
+        writeRecipeItem(recipes, 625, 1);
+        BedrockTypes.STRING.write(recipes, "smithing_table");
+        BedrockTypes.UNSIGNED_VAR_INT.write(recipes, 86);
+        recipes.writeZero(4).writeBoolean(true); // No further entries, clear existing recipes.
+        this.receive(Direction.CLIENTBOUND, ClientboundBedrockPackets.CRAFTING_DATA, recipes);
+        this.expectJava(ClientboundPackets26_3.UPDATE_RECIPES).release();
+        this.expectJava(ClientboundPackets26_3.RECIPE_BOOK_ADD).release();
+
+        this.open(7, ContainerType.SMITHING_TABLE);
+        this.expectOpen(7, BedrockProtocol.MAPPINGS.getBedrockToJavaContainers().get(ContainerType.SMITHING_TABLE));
+        check(this.expectContent(7).length == 40, "Invalid smithing menu size");
+        this.updateHud(51, 350, 1, 21);
+        this.expectContent(7);
+        this.updateHud(52, 624, 1, 22);
+        this.expectContent(7);
+        this.updateHud(53, 696, 1, 23);
+        final Item[] smithing = this.expectContent(7);
+        final HashedStructuredItem result = hashed("minecraft:netherite_helmet", 1);
+        check(smithing[0].identifier() == hashed("minecraft:netherite_upgrade_smithing_template", 1).identifier()
+            && smithing[1].identifier() == hashed("minecraft:diamond_helmet", 1).identifier()
+            && smithing[2].identifier() == hashed("minecraft:netherite_ingot", 1).identifier()
+            && smithing[3].identifier() == result.identifier(), "Smithing inputs or result appeared in the wrong slots");
+
+        this.click(7, 3, 0, ContainerInput.PICKUP, Map.of(), result);
+        final String craft = this.expect(ServerboundBedrockPackets.ITEM_STACK_REQUEST);
+        check(craft.startsWith("0101060a0c5601") && craft.contains("0505013d0035") && craft.contains("050501030033") && craft.contains("050501040034"),
+            "Smithing did not consume the server-owned template, base and addition slots: " + craft);
+        this.accept(-1, new Slot(ContainerEnumName.SmithingTableTemplateContainer, 53, 0, 0), new Slot(ContainerEnumName.SmithingTableInputContainer, 51, 0, 0),
+            new Slot(ContainerEnumName.SmithingTableMaterialContainer, 52, 0, 0), Slot.cursor(1, 24));
+        this.expectContent(0);
+        check(this.expectContent(7)[3].isEmpty() && this.inventory.getHudContainer().getItem(0).identifier() == 625,
+            "Smithing did not transfer the confirmed helmet to the cursor");
+    }
+
+    private void expectStationData(final int containerId, final int property, final int value) {
+        final ByteBuf data = this.expectJava(ClientboundPackets26_3.CONTAINER_SET_DATA);
+        try {
+            check(Types.VAR_INT.read(data) == containerId && data.readShort() == property && data.readShort() == value && !data.isReadable(),
+                "Invalid station property " + property);
+        } finally {
+            data.release();
+        }
+    }
+
+    private void sendStationRecipe(final String station, final String ingredient, final int output, final int networkId) throws Exception {
+        final ByteBuf packet = Unpooled.buffer().writeByte(0).writeByte(1);
+        BedrockTypes.STRING.write(packet, station + "_test_recipe");
+        packet.writeByte(1);
+        writeRecipeIngredient(packet, ingredient, 0);
+        packet.writeByte(1);
+        writeRecipeItem(packet, output, 1);
+        packet.writeZero(16);
+        BedrockTypes.STRING.write(packet, station);
+        packet.writeByte(0).writeBoolean(false); // Priority, unlock requirement.
+        BedrockTypes.UNSIGNED_VAR_INT.write(packet, networkId);
+        packet.writeZero(9).writeBoolean(true); // Other recipe lists and clear flag.
+        this.receive(Direction.CLIENTBOUND, ClientboundBedrockPackets.CRAFTING_DATA, packet);
     }
 
     private static void writeShapedRecipe(final ByteBuf packet, final String name, final int item, final int count, final int networkId, final String... rows) {

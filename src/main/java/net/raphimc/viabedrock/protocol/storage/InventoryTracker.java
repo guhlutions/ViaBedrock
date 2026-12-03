@@ -26,6 +26,7 @@ import net.lenni0451.mcstructs_bedrock.forms.Form;
 import net.raphimc.viabedrock.ViaBedrock;
 import net.raphimc.viabedrock.api.model.BlockState;
 import net.raphimc.viabedrock.api.model.container.Container;
+import net.raphimc.viabedrock.api.model.container.InventoryStation;
 import net.raphimc.viabedrock.api.model.container.MenuContainer;
 import net.raphimc.viabedrock.api.model.container.dynamic.BundleContainer;
 import net.raphimc.viabedrock.api.model.container.player.ArmorContainer;
@@ -196,6 +197,13 @@ public class InventoryTracker extends StoredObject {
 
     public HudContainer getHudContainer() {
         return this.hudContainer;
+    }
+
+    public Container getStationForHudSlot(final int slot) {
+        if (this.currentContainer instanceof InventoryStation station && station.layout().hasHudSlot(slot)) {
+            return this.currentContainer;
+        }
+        return this.inventoryContainer.layout().hasHudSlot(slot) ? this.inventoryContainer : null;
     }
 
     public InventoryStackRequests getStackRequests() {

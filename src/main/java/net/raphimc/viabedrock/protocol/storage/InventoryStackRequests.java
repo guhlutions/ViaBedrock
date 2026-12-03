@@ -22,9 +22,9 @@ import com.viaversion.viaversion.api.protocol.packet.PacketWrapper;
 import com.viaversion.viaversion.api.type.Types;
 import net.raphimc.viabedrock.ViaBedrock;
 import net.raphimc.viabedrock.api.model.container.Container;
+import net.raphimc.viabedrock.api.model.container.InventoryStation;
 import net.raphimc.viabedrock.api.model.container.MenuContainer;
 import net.raphimc.viabedrock.api.model.container.MerchantContainer;
-import net.raphimc.viabedrock.api.model.container.StationContainer;
 import net.raphimc.viabedrock.api.model.container.player.InventoryContainer;
 import net.raphimc.viabedrock.api.util.PacketFactory;
 import net.raphimc.viabedrock.protocol.BedrockProtocol;
@@ -127,7 +127,7 @@ public final class InventoryStackRequests {
         merchant.select(index);
         final ItemRewriter rewriter = this.user.get(ItemRewriter.class);
         final InventoryClick.Slot[] player = InventoryClick.playerSlots(this.inventory, false);
-        for (int i = 0; i < merchant.inputCount(); i++) {
+        for (int i = 0; i < merchant.layout().inputs().size(); i++) {
             final InventoryClick.Slot input = InventoryClick.stationInput(merchant, i);
             if ((offer.soldOut() || !offer.accepts(i, plan.item(input))) && !plan.returnToInventory(input, player, rewriter, false)) {
                 return false;
@@ -136,7 +136,7 @@ public final class InventoryStackRequests {
         if (offer.soldOut()) {
             return true;
         }
-        for (int i = 0; i < merchant.inputCount(); i++) {
+        for (int i = 0; i < merchant.layout().inputs().size(); i++) {
             if (offer.price(i) == 0) {
                 continue;
             }
@@ -359,13 +359,14 @@ public final class InventoryStackRequests {
 
     private InventoryClick.Plan returnHeldItems(final Container screen) {
         final InventoryClick.Plan plan = new InventoryClick.Plan(this.nextRequestId);
-        if (screen instanceof StationContainer station) {
+        if (screen instanceof InventoryStation station) {
             final ItemRewriter rewriter = this.user.get(ItemRewriter.class);
             final InventoryClick.Slot[] player = InventoryClick.playerSlots(this.inventory, false);
-            if (!plan.returnToInventory(this.cursor, player, rewriter, true)) {
+            final boolean returnedToSource = screen instanceof InventoryContainer && this.returnCursorToSource(plan);
+            if (!returnedToSource && !plan.returnToInventory(this.cursor, player, rewriter, true)) {
                 return null;
             }
-            for (int i = 0; i < station.inputCount(); i++) {
+            for (int i = 0; i < station.layout().inputs().size(); i++) {
                 if (!plan.returnToInventory(InventoryClick.stationInput(station, i), player, rewriter, true)) {
                     return null;
                 }
@@ -376,8 +377,7 @@ public final class InventoryStackRequests {
         if (held.isEmpty()) {
             return null;
         }
-        if (this.cursorSource != null && InventoryClick.amount(this.cursorSource.item()) + held.amount() <= this.cursorSourceCapacity
-            && plan.transfer(this.cursor, this.cursorSource, held.amount())) {
+        if (this.returnCursorToSource(plan)) {
             return plan;
         }
         for (int i = 0; i < this.inventory.getInventoryContainer().size(); i++) {
@@ -387,6 +387,12 @@ public final class InventoryStackRequests {
             }
         }
         return null;
+    }
+
+    private boolean returnCursorToSource(final InventoryClick.Plan plan) {
+        final int held = InventoryClick.amount(this.cursor.item());
+        return held > 0 && this.cursorSource != null && InventoryClick.amount(this.cursorSource.item()) + held <= this.cursorSourceCapacity
+            && plan.transfer(this.cursor, this.cursorSource, held);
     }
 
     private void finishRequest(final boolean accepted, final boolean resync) {

@@ -25,23 +25,20 @@ import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.ContainerTyp
 import net.raphimc.viabedrock.protocol.model.BedrockItem;
 import net.raphimc.viabedrock.protocol.storage.InventoryTracker;
 
-import java.util.Arrays;
+import java.util.Collections;
 
 public final class WorkbenchContainer extends StationContainer {
 
-    private static final ContainerEnumName[] INPUTS = new ContainerEnumName[9];
-
-    static {
-        Arrays.fill(INPUTS, ContainerEnumName.CraftingInputContainer);
-    }
+    private static final int CRAFTING_WIDTH = 3;
+    private static final Layout LAYOUT = new Layout(32, 1, 0, Collections.nCopies(CRAFTING_WIDTH * CRAFTING_WIDTH, ContainerEnumName.CraftingInputContainer));
 
     public WorkbenchContainer(final UserConnection user, final byte containerId, final BlockPosition position) {
-        super(user, containerId, ContainerType.WORKBENCH, new TranslationComponent("container.crafting"), position, 32, 1, 0, INPUTS, "minecraft:crafting_table");
+        super(user, containerId, ContainerType.WORKBENCH, new TranslationComponent("container.crafting"), position, LAYOUT, "minecraft:crafting_table");
     }
 
     @Override
     public Result result(final BedrockItem[] inputs) {
-        return this.user.get(InventoryTracker.class).getCraftingRecipes().match(inputs);
+        return this.user.get(InventoryTracker.class).getCraftingRecipes().match(inputs, CRAFTING_WIDTH);
     }
 
 }

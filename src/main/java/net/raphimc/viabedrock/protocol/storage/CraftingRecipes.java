@@ -19,7 +19,7 @@ package net.raphimc.viabedrock.protocol.storage;
 
 import com.viaversion.viaversion.util.Key;
 import io.netty.buffer.ByteBuf;
-import net.raphimc.viabedrock.api.model.container.StationContainer;
+import net.raphimc.viabedrock.api.model.container.InventoryStation;
 import net.raphimc.viabedrock.protocol.BedrockProtocol;
 import net.raphimc.viabedrock.protocol.model.BedrockItem;
 import net.raphimc.viabedrock.protocol.rewriter.ItemRewriter;
@@ -36,8 +36,8 @@ import java.util.Set;
 
 public final class CraftingRecipes {
 
-    private static final int GRID_WIDTH = 3;
-    private static final int GRID_SIZE = GRID_WIDTH * GRID_WIDTH;
+    private static final int MAX_GRID_WIDTH = 3;
+    private static final int MAX_GRID_SIZE = MAX_GRID_WIDTH * MAX_GRID_WIDTH;
     private static final int ANY_DATA = Short.MAX_VALUE;
 
     private final Map<Integer, Recipe> recipes = new LinkedHashMap<>();
@@ -65,7 +65,7 @@ public final class CraftingRecipes {
         this.orderedRecipes = this.recipes.values().stream().sorted(Comparator.comparingInt(Recipe::priority).thenComparingInt(Recipe::networkId)).toList();
     }
 
-    public StationContainer.Result match(final BedrockItem[] items) {
+    public InventoryStation.Result match(final BedrockItem[] items, final int gridWidth) {
         int occupied = 0;
         for (BedrockItem item : items) {
             if (!item.isEmpty()) {
@@ -77,9 +77,9 @@ public final class CraftingRecipes {
         }
         for (Recipe recipe : this.orderedRecipes) {
             if (recipe.occupied() == occupied) {
-                final int[] consumption = recipe.match(items);
+                final int[] consumption = recipe.match(items, gridWidth);
                 if (consumption != null) {
-                    return new StationContainer.Result(recipe.networkId(), consumption, recipe.outputs(), true);
+                    return new InventoryStation.Result(recipe.networkId(), consumption, recipe.outputs(), true);
                 }
             }
         }
@@ -112,7 +112,8 @@ public final class CraftingRecipes {
             final int networkId = BedrockTypes.UNSIGNED_VAR_INT.read(buffer);
             if (networkId == 0 || !Key.namespaced(block).equals("minecraft:crafting_table") || outputs.isEmpty()
                 || outputs.stream().anyMatch(item -> item.isEmpty() || !rewriter.getItems().containsValue(item.identifier()))
-                || inputs.isEmpty() || inputs.size() > GRID_SIZE || shaped && (width < 1 || height < 1 || width > GRID_WIDTH || height > GRID_WIDTH || inputs.size() != width * height)) {
+                || inputs.isEmpty() || inputs.size() > MAX_GRID_SIZE
+                || shaped && (width < 1 || height < 1 || width > MAX_GRID_WIDTH || height > MAX_GRID_WIDTH || inputs.size() != width * height)) {
                 continue;
             }
             final int occupied = (int) inputs.stream().filter(input -> !input.empty()).count();
@@ -177,14 +178,14 @@ public final class CraftingRecipes {
 
     private record Recipe(int networkId, int priority, int width, int height, boolean symmetric, int occupied, List<Ingredient> inputs, List<BedrockItem> outputs) {
 
-        int[] match(final BedrockItem[] items) {
-            final int[] consumption = new int[GRID_SIZE];
+        int[] match(final BedrockItem[] items, final int gridWidth) {
+            final int[] consumption = new int[items.length];
             if (this.width == 0) {
                 return this.matchShapeless(items, consumption, 0) ? consumption : null;
             }
-            for (int y = 0; y <= GRID_WIDTH - this.height; y++) {
-                for (int x = 0; x <= GRID_WIDTH - this.width; x++) {
-                    if (this.matchShape(items, consumption, x, y, false) || !this.symmetric && this.matchShape(items, consumption, x, y, true)) {
+            for (int y = 0; y <= gridWidth - this.height; y++) {
+                for (int x = 0; x <= gridWidth - this.width; x++) {
+                    if (this.matchShape(items, consumption, gridWidth, x, y, false) || !this.symmetric && this.matchShape(items, consumption, gridWidth, x, y, true)) {
                         return consumption;
                     }
                 }
@@ -192,10 +193,10 @@ public final class CraftingRecipes {
             return null;
         }
 
-        private boolean matchShape(final BedrockItem[] items, final int[] consumption, final int x, final int y, final boolean mirror) {
-            for (int i = 0; i < GRID_SIZE; i++) {
-                final int column = i % GRID_WIDTH - x;
-                final int row = i / GRID_WIDTH - y;
+        private boolean matchShape(final BedrockItem[] items, final int[] consumption, final int gridWidth, final int x, final int y, final boolean mirror) {
+            for (int i = 0; i < items.length; i++) {
+                final int column = i % gridWidth - x;
+                final int row = i / gridWidth - y;
                 if (column < 0 || column >= this.width || row < 0 || row >= this.height) {
                     if (!items[i].isEmpty()) {
                         return false;

@@ -94,8 +94,9 @@ public final class InventoryPackets {
             try {
                 final InventoryTracker inventory = wrapper.user().get(InventoryTracker.class);
                 inventory.getCraftingRecipes().read(data, wrapper.user().get(ItemRewriter.class));
-                if (inventory.getCurrentContainer() instanceof WorkbenchContainer workbench) {
-                    PacketFactory.sendJavaContainerSetContent(wrapper.user(), workbench);
+                final Container current = inventory.getCurrentContainer();
+                if (current instanceof WorkbenchContainer || current instanceof InventoryContainer) {
+                    PacketFactory.sendJavaContainerSetContent(wrapper.user(), current);
                 }
             } catch (IllegalArgumentException | IndexOutOfBoundsException e) {
                 ViaBedrock.getPlatform().getLogger().log(Level.WARNING, "Could not read Bedrock crafting recipes", e);
@@ -246,7 +247,8 @@ public final class InventoryPackets {
 
             final InventoryTracker inventoryTracker = wrapper.user().get(InventoryTracker.class);
             final Container container = inventoryTracker.getContainerClientbound((byte) containerId, containerName, storageItem);
-            if (container == inventoryTracker.getHudContainer() && inventoryTracker.getCurrentContainer() instanceof StationContainer station && station.hasHudSlot(slot)) {
+            final Container station = container == inventoryTracker.getHudContainer() ? inventoryTracker.getStationForHudSlot(slot) : null;
+            if (station != null) {
                 container.setItem(slot, item);
                 PacketFactory.sendJavaContainerSetContent(wrapper.user(), station);
                 wrapper.cancel();

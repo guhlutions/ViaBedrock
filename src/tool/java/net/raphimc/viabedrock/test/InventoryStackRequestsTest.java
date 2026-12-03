@@ -93,6 +93,7 @@ import net.raphimc.viabedrock.tool.ToolPlatform;
 
 import java.util.ArrayDeque;
 import java.util.Deque;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -104,7 +105,9 @@ public final class InventoryStackRequestsTest extends UserConnectionImpl impleme
     private static final int BEDROCK_WOLF_ARMOR = 302;
     private static final int BEDROCK_DIAMOND_HELMET = 303;
     private static final int BEDROCK_PLANKS = -900;
+    private static final int BEDROCK_CRAFTING_TABLE = 58;
     private static final int BEDROCK_STICK = 280;
+    private static final int BEDROCK_WOODEN_PICKAXE = 270;
     private static final int BEDROCK_BUCKET = 325;
     private static final BlockPosition TARGET = new BlockPosition(0, 64, 0);
     private final Deque<SentPacket> sent = new ArrayDeque<>();
@@ -147,12 +150,18 @@ public final class InventoryStackRequestsTest extends UserConnectionImpl impleme
                 test.chestSizes();
             }
             try (InventoryStackRequestsTest test = new InventoryStackRequestsTest(protocol)) {
+                test.inventoryCrafting();
+            }
+            try (InventoryStackRequestsTest test = new InventoryStackRequestsTest(protocol)) {
+                test.workbenchCrafting();
+            }
+            try (InventoryStackRequestsTest test = new InventoryStackRequestsTest(protocol)) {
                 test.workbench();
             }
             try (InventoryStackRequestsTest test = new InventoryStackRequestsTest(protocol)) {
                 test.merchant();
             }
-            System.out.println("Armor, falling block, login, inventory request, chest, workbench and merchant tests passed");
+            System.out.println("Armor, falling block, login, inventory request, chest, 2x2 crafting, workbench and merchant tests passed");
         } finally {
             ToolPlatform.shutdown();
         }
@@ -198,7 +207,8 @@ public final class InventoryStackRequestsTest extends UserConnectionImpl impleme
     private static ItemEntry[] menuItems() {
         return new ItemEntry[]{
             itemEntry("diamond", BEDROCK_DIAMOND), itemEntry("emerald", BEDROCK_EMERALD), itemEntry("oak_planks", BEDROCK_PLANKS),
-            itemEntry("stick", BEDROCK_STICK), itemEntry("bucket", BEDROCK_BUCKET)
+            itemEntry("stick", BEDROCK_STICK), itemEntry("bucket", BEDROCK_BUCKET), itemEntry("crafting_table", BEDROCK_CRAFTING_TABLE),
+            itemEntry("wooden_pickaxe", BEDROCK_WOODEN_PICKAXE)
         };
     }
 
@@ -384,7 +394,7 @@ public final class InventoryStackRequestsTest extends UserConnectionImpl impleme
         final BedrockItem[] ingredients = BedrockItem.emptyArray(9);
         ingredients[0] = new BedrockItem(BEDROCK_DIAMOND);
         ingredients[1] = new BedrockItem(BEDROCK_EMERALD);
-        check(this.inventory.getCraftingRecipes().match(ingredients) != null, "The pre-login crafting data was discarded");
+        check(this.inventory.getCraftingRecipes().match(ingredients, 3) != null, "The pre-login crafting data was discarded");
 
         this.receive(Direction.SERVERBOUND, ServerboundConfigurationPackets1_21_9.FINISH_CONFIGURATION, Unpooled.buffer(0));
         this.receiveInventorySlot(ContainerID.CONTAINER_ID_INVENTORY.getValue(), 9, BEDROCK_DIAMOND, 5, 64);
@@ -493,6 +503,114 @@ public final class InventoryStackRequestsTest extends UserConnectionImpl impleme
         this.accept(-1, new Slot(ContainerEnumName.LevelEntityContainer, 53, 0, 0), Slot.cursor(3, 70));
         check(this.inventory.getCurrentContainer().getItem(53).isEmpty() && this.inventory.getHudContainer().getItem(0).netId() == 70,
             "The lower half of the double chest could not be moved");
+    }
+
+    private void inventoryCrafting() throws Exception {
+        this.prepareMenus("minecraft:crafting_table");
+        this.sendRecipes();
+        this.receiveInventorySlot(ContainerID.CONTAINER_ID_INVENTORY.getValue(), 14, BEDROCK_PLANKS, 4, 21);
+        this.expectInventorySlot(14, 4);
+        final HashedStructuredItem empty = HashedStructuredItem.empty();
+        this.click(14, 0, ContainerInput.PICKUP, Map.of(14, empty), hashed("minecraft:oak_planks", 4));
+        this.expect(ServerboundBedrockPackets.INTERACT);
+        this.open();
+        this.expectRequest("0101010000041d000e150000003b00000000000000ffffffff");
+        this.accept(-1, Slot.inventory(14, 0, 0), Slot.cursor(4, 22));
+        this.expectContent(0);
+
+        this.dragIngredients(0, "minecraft:oak_planks", 1, 2, 3, 4);
+        this.expectRequest("0105040101013b0000160000000d001c000000000101013b0000fdffffff0d001d00000000"
+            + "0101013b0000fdffffff0d001e000000000101013b0000fdffffff0d001f0000000000ffffffff");
+        this.accept(-3, Slot.cursor(0, 0), Slot.crafting(28, 1, 31), Slot.crafting(29, 1, 32), Slot.crafting(30, 1, 33), Slot.crafting(31, 1, 34));
+        final Item[] contents = this.expectContent(0);
+        final HashedStructuredItem table = hashed("minecraft:crafting_table", 1);
+        check(contents[0].identifier() == table.identifier() && contents[4].amount() == 1, "The 2x2 grid did not show a crafting table");
+
+        this.click(0, 0, ContainerInput.PICKUP, Map.of(), table);
+        final String craft = this.expect(ServerboundBedrockPackets.ITEM_STACK_REQUEST);
+        check(craft.startsWith("0109070a0c4f01") && craft.contains("0505010d001f220000000000013c0032fbffffff3b000000000000"),
+            "Crafting a table did not use the 2x2 inputs or transfer the result to the cursor: " + craft);
+        this.accept(-5, Slot.crafting(28, 0, 0), Slot.crafting(29, 0, 0), Slot.crafting(30, 0, 0), Slot.crafting(31, 0, 0), Slot.cursor(1, 51));
+        check(this.expectContent(0)[0].isEmpty() && this.inventory.getHudContainer().getItem(31).isEmpty(), "The 2x2 craft did not consume its ingredients");
+        this.click(37, 0, ContainerInput.PICKUP, Map.of(37, table), empty);
+        this.expectRequest("010d010101013b0000330000001c00010000000000ffffffff");
+        this.accept(-7, Slot.cursor(0, 0), Slot.hotbar(1, 1, 52));
+        check(this.expectContent(0)[37].identifier() == table.identifier(), "The crafting table did not reach the hotbar");
+
+        this.updateHud(29, BEDROCK_PLANKS, 1, 61);
+        check(this.expectContent(0)[0].isEmpty(), "One plank produced a 2x2 result");
+        final HashedStructuredItem plank = hashed("minecraft:oak_planks", 1);
+        this.click(2, 0, ContainerInput.PICKUP, Map.of(2, empty), plank);
+        this.expectRequest("0111010000010d001d3d0000003b00000000000000ffffffff");
+        this.accept(-9, Slot.crafting(29, 0, 0), Slot.cursor(1, 62));
+        this.expectContent(0);
+        this.click(4, 0, ContainerInput.PICKUP, Map.of(4, plank), empty);
+        this.expectRequest("0115010101013b00003e0000000d001f0000000000ffffffff");
+        this.accept(-11, Slot.cursor(0, 0), Slot.crafting(31, 1, 63));
+        this.expectContent(0);
+        this.updateHud(29, BEDROCK_PLANKS, 1, 64);
+        check(this.expectContent(0)[0].identifier() == hashed("minecraft:stick", 4).identifier(), "A server slot update did not refresh the 2x2 result");
+        this.closeScreen(0);
+        this.expect(ServerboundBedrockPackets.ITEM_STACK_REQUEST);
+        this.accept(-13, Slot.crafting(29, 0, 0), Slot.crafting(31, 0, 0), Slot.inventory(9, 2, 65));
+        this.expect(ServerboundBedrockPackets.CONTAINER_CLOSE);
+        check(this.inventory.getHudContainer().getItem(29).isEmpty() && this.expectContent(0)[9].amount() == 2, "Closing the 2x2 grid stranded ingredients");
+    }
+
+    private void workbenchCrafting() throws Exception {
+        this.prepareMenus("minecraft:crafting_table");
+        this.sendRecipes();
+        this.receiveInventorySlot(ContainerID.CONTAINER_ID_INVENTORY.getValue(), 9, BEDROCK_PLANKS, 3, 21);
+        this.expectInventorySlot(9, 3);
+        this.setItem(10, BEDROCK_STICK, 2, 22);
+        this.interactWithBlock();
+        this.open(7, ContainerType.WORKBENCH);
+        this.expectOpen(7, BedrockProtocol.MAPPINGS.getBedrockToJavaContainers().get(ContainerType.WORKBENCH));
+        this.expectContent(7);
+
+        final HashedStructuredItem empty = HashedStructuredItem.empty();
+        this.click(7, 10, 0, ContainerInput.PICKUP, Map.of(10, empty), hashed("minecraft:oak_planks", 3));
+        this.expect(ServerboundBedrockPackets.ITEM_STACK_REQUEST);
+        this.accept(-1, Slot.inventory(9, 0, 0), Slot.cursor(3, 23));
+        this.expectContent(0);
+        this.expectContent(7);
+        this.dragIngredients(7, "minecraft:oak_planks", 1, 2, 3);
+        this.expectRequest("0105030101013b0000170000000d0020000000000101013b0000fdffffff0d002100000000"
+            + "0101013b0000fdffffff0d00220000000000ffffffff");
+        this.accept(-3, Slot.cursor(0, 0), Slot.crafting(32, 1, 31), Slot.crafting(33, 1, 32), Slot.crafting(34, 1, 33));
+        this.expectContent(0);
+        check(this.expectContent(7)[0].isEmpty(), "A row of planks produced a pickaxe without sticks");
+
+        this.click(7, 11, 0, ContainerInput.PICKUP, Map.of(11, empty), hashed("minecraft:stick", 2));
+        this.expect(ServerboundBedrockPackets.ITEM_STACK_REQUEST);
+        this.accept(-5, Slot.inventory(10, 0, 0), Slot.cursor(2, 24));
+        this.expectContent(0);
+        this.expectContent(7);
+        this.dragIngredients(7, "minecraft:stick", 5, 8);
+        this.expectRequest("010d020101013b0000180000000d0024000000000101013b0000f9ffffff0d00270000000000ffffffff");
+        this.accept(-7, Slot.cursor(0, 0), Slot.crafting(36, 1, 34), Slot.crafting(39, 1, 35));
+        this.expectContent(0);
+        final HashedStructuredItem pickaxe = hashed("minecraft:wooden_pickaxe", 1);
+        check(this.expectContent(7)[0].identifier() == pickaxe.identifier(), "The 3x3 recipe did not show a wooden pickaxe");
+
+        this.click(7, 0, 0, ContainerInput.QUICK_MOVE, Map.of(45, pickaxe), empty);
+        final String craft = this.expect(ServerboundBedrockPackets.ITEM_STACK_REQUEST);
+        check(craft.startsWith("0111080a0c5001") && craft.contains("0505010d0027230000000101013c0032f7ffffff1c000800000000"),
+            "Crafting a pickaxe did not consume the 3x3 ingredients or transfer the result to the hotbar: " + craft);
+        this.accept(-9, Slot.crafting(32, 0, 0), Slot.crafting(33, 0, 0), Slot.crafting(34, 0, 0), Slot.crafting(36, 0, 0),
+            Slot.crafting(39, 0, 0), Slot.hotbar(8, 1, 51));
+        check(this.expectContent(0)[44].identifier() == pickaxe.identifier() && this.expectContent(7)[0].isEmpty(), "The workbench craft did not finish");
+    }
+
+    private void dragIngredients(final int container, final String ingredient, final int... slots) throws Exception {
+        final HashedStructuredItem held = hashed(ingredient, slots.length);
+        final Map<Integer, HashedStructuredItem> placed = new LinkedHashMap<>();
+        this.click(container, -999, 4, ContainerInput.QUICK_CRAFT, Map.of(), held);
+        for (int slot : slots) {
+            this.click(container, slot, 5, ContainerInput.QUICK_CRAFT, Map.of(), held);
+            placed.put(slot, hashed(ingredient, 1));
+        }
+        this.click(container, -999, 6, ContainerInput.QUICK_CRAFT, placed, HashedStructuredItem.empty());
     }
 
     private void workbench() throws Exception {
@@ -653,19 +771,10 @@ public final class InventoryStackRequestsTest extends UserConnectionImpl impleme
     }
 
     private void sendRecipes() throws Exception {
-        final ByteBuf packet = Unpooled.buffer().writeByte(1);
-        BedrockTypes.STRING.write(packet, "sticks");
-        packet.writeByte(2).writeByte(4).writeByte(2); // ZigZag dimensions 1×2, two ingredients.
-        for (int i = 0; i < 2; i++) {
-            packet.writeByte(1);
-            BedrockTypes.STRING.write(packet, "item_tag");
-            BedrockTypes.STRING.write(packet, "minecraft:planks");
-            BedrockTypes.VAR_INT.write(packet, 32767);
-            packet.writeByte(2); // Ingredient count 1.
-        }
-        packet.writeByte(1);
-        writeRecipeItem(packet, BEDROCK_STICK, 4);
-        writeRecipeEnd(packet, true, 77);
+        final ByteBuf packet = Unpooled.buffer().writeByte(3);
+        writeShapedRecipe(packet, "sticks", BEDROCK_STICK, 4, 77, "P", "P");
+        writeShapedRecipe(packet, "crafting_table", BEDROCK_CRAFTING_TABLE, 1, 79, "PP", "PP");
+        writeShapedRecipe(packet, "wooden_pickaxe", BEDROCK_WOODEN_PICKAXE, 1, 80, "PPP", " S ", " S ");
 
         packet.writeByte(1);
         BedrockTypes.STRING.write(packet, "test_shapeless");
@@ -682,6 +791,40 @@ public final class InventoryStackRequestsTest extends UserConnectionImpl impleme
         writeRecipeEnd(packet, false, 78);
         packet.writeZero(9).writeBoolean(true); // Other recipe lists and clear flag.
         this.receive(Direction.CLIENTBOUND, ClientboundBedrockPackets.CRAFTING_DATA, packet);
+    }
+
+    private static void writeShapedRecipe(final ByteBuf packet, final String name, final int item, final int count, final int networkId, final String... rows) {
+        final int width = rows[0].length();
+        final int height = rows.length;
+        BedrockTypes.STRING.write(packet, name);
+        BedrockTypes.VAR_INT.write(packet, width);
+        BedrockTypes.VAR_INT.write(packet, height);
+        BedrockTypes.UNSIGNED_VAR_INT.write(packet, width * height);
+        for (String row : rows) {
+            for (int column = 0; column < width; column++) {
+                final char ingredient = row.charAt(column);
+                switch (ingredient) {
+                    case 'P' -> {
+                        packet.writeByte(1);
+                        BedrockTypes.STRING.write(packet, "item_tag");
+                        BedrockTypes.STRING.write(packet, "minecraft:planks");
+                        BedrockTypes.VAR_INT.write(packet, 32767);
+                    }
+                    case 'S' -> {
+                        packet.writeByte(1);
+                        BedrockTypes.STRING.write(packet, "name");
+                        BedrockTypes.STRING.write(packet, "minecraft:stick");
+                        packet.writeByte(0);
+                    }
+                    case ' ' -> packet.writeByte(0).writeByte(0);
+                    default -> throw new IllegalArgumentException("Unknown recipe ingredient " + ingredient);
+                }
+                BedrockTypes.VAR_INT.write(packet, ingredient == ' ' ? 0 : 1);
+            }
+        }
+        packet.writeByte(1);
+        writeRecipeItem(packet, item, count);
+        writeRecipeEnd(packet, true, networkId);
     }
 
     private static void writeRecipeItem(final ByteBuf packet, final int id, final int count) {

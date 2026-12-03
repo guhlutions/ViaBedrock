@@ -22,75 +22,35 @@ import com.viaversion.viaversion.api.minecraft.BlockPosition;
 import com.viaversion.viaversion.api.minecraft.item.Item;
 import com.viaversion.viaversion.libs.mcstructs.text.TextComponent;
 import net.raphimc.viabedrock.api.model.container.player.HudContainer;
-import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.ContainerEnumName;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.ContainerType;
-import net.raphimc.viabedrock.protocol.model.BedrockItem;
 import net.raphimc.viabedrock.protocol.rewriter.ItemRewriter;
 import net.raphimc.viabedrock.protocol.storage.InventoryTracker;
 
-import java.util.List;
+public abstract class StationContainer extends MenuContainer implements InventoryStation {
 
-public abstract class StationContainer extends MenuContainer {
-
-    private final int firstHudSlot;
-    private final int firstInputSlot;
-    private final int resultSlot;
-    private final ContainerEnumName[] inputNames;
+    private final Layout layout;
 
     protected StationContainer(final UserConnection user, final byte containerId, final ContainerType type, final TextComponent title, final BlockPosition position,
-                               final int firstHudSlot, final int firstInputSlot, final int resultSlot, final ContainerEnumName[] inputNames, final String... validBlockTags) {
-        super(user, containerId, type, title, position, inputNames.length + 1, validBlockTags);
-        this.firstHudSlot = firstHudSlot;
-        this.firstInputSlot = firstInputSlot;
-        this.resultSlot = resultSlot;
-        this.inputNames = inputNames;
+                               final Layout layout, final String... validBlockTags) {
+        super(user, containerId, type, title, position, layout.inputs().size() + 1, validBlockTags);
+        this.layout = layout;
     }
 
+    @Override
     public final HudContainer hud() {
         return this.user.get(InventoryTracker.class).getHudContainer();
     }
 
-    public final int inputCount() {
-        return this.inputNames.length;
+    @Override
+    public final Layout layout() {
+        return this.layout;
     }
-
-    public final int inputIndex(final int javaSlot) {
-        return javaSlot >= this.firstInputSlot && javaSlot < this.firstInputSlot + this.inputCount() ? javaSlot - this.firstInputSlot : -1;
-    }
-
-    public final int hudSlot(final int input) {
-        return this.firstHudSlot + input;
-    }
-
-    public final boolean hasHudSlot(final int slot) {
-        return slot >= this.firstHudSlot && slot < this.firstHudSlot + this.inputCount();
-    }
-
-    public final ContainerEnumName inputName(final int input) {
-        return this.inputNames[input];
-    }
-
-    public final int resultSlot() {
-        return this.resultSlot;
-    }
-
-    public abstract Result result(BedrockItem[] inputs);
 
     @Override
     protected final Item[] getJavaMenuItems() {
-        final ItemRewriter rewriter = this.user.get(ItemRewriter.class);
-        final BedrockItem[] inputs = new BedrockItem[this.inputCount()];
         final Item[] items = new Item[this.menuSize()];
-        for (int i = 0; i < inputs.length; i++) {
-            inputs[i] = this.hud().getItem(this.hudSlot(i));
-            items[this.firstInputSlot + i] = rewriter.javaItem(inputs[i]);
-        }
-        final Result result = this.result(inputs);
-        items[this.resultSlot] = rewriter.javaItem(result != null ? result.outputs().get(0) : BedrockItem.empty());
+        this.writeJavaSlots(this.user.get(ItemRewriter.class), items);
         return items;
-    }
-
-    public record Result(int networkId, int[] consumption, List<BedrockItem> outputs, boolean crafting) {
     }
 
 }

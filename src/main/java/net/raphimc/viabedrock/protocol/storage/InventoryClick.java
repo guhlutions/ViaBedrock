@@ -22,9 +22,9 @@ import com.viaversion.viaversion.api.protocol.packet.PacketWrapper;
 import com.viaversion.viaversion.api.type.Types;
 import net.raphimc.viabedrock.api.model.container.ChestContainer;
 import net.raphimc.viabedrock.api.model.container.Container;
+import net.raphimc.viabedrock.api.model.container.InventoryStation;
 import net.raphimc.viabedrock.api.model.container.MenuContainer;
 import net.raphimc.viabedrock.api.model.container.MerchantContainer;
-import net.raphimc.viabedrock.api.model.container.StationContainer;
 import net.raphimc.viabedrock.api.model.container.player.InventoryContainer;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.ContainerEnumName;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.ItemStackRequestActionType;
@@ -65,7 +65,7 @@ record InventoryClick(int containerId, int slot, int button, ContainerInput inpu
 
     boolean plan(final InventoryTracker inventory, final Container screen, final ItemRewriter itemRewriter, final Plan plan) {
         final Slot cursor = new Slot(inventory.getHudContainer(), 0, ContainerEnumName.CursorContainer, 0);
-        if (screen instanceof StationContainer station && this.slot == station.resultSlot()) {
+        if (screen instanceof InventoryStation station && this.slot == station.layout().resultSlot()) {
             return this.takeResult(inventory, station, itemRewriter, plan, cursor);
         }
         if (this.changedSlots.isEmpty() && matches(itemRewriter, cursor.item(), this.carriedItem)) {
@@ -92,7 +92,7 @@ record InventoryClick(int containerId, int slot, int button, ContainerInput inpu
         // The Java prediction supplies counts and slot choices. Item identities and stack IDs come from Bedrock.
         int changed = plan.changes.size() - (plan.changes.containsKey(cursor) ? 1 : 0);
         for (Map.Entry<Integer, HashedItem> prediction : this.changedSlots.entrySet()) {
-            if (screen instanceof StationContainer station && prediction.getKey() == station.resultSlot()) {
+            if (isResultSlot(screen, prediction.getKey())) {
                 continue; // The station calculates its result from the confirmed Bedrock inputs.
             }
             final Slot target = resolve(inventory, screen, prediction.getKey());
@@ -106,18 +106,18 @@ record InventoryClick(int containerId, int slot, int button, ContainerInput inpu
         return changed == 0;
     }
 
-    private boolean takeResult(final InventoryTracker inventory, final StationContainer station, final ItemRewriter rewriter, final Plan plan, final Slot cursor) {
+    private boolean takeResult(final InventoryTracker inventory, final InventoryStation station, final ItemRewriter rewriter, final Plan plan, final Slot cursor) {
         final boolean quickMove = this.input == ContainerInput.QUICK_MOVE;
         if (!quickMove && (this.input != ContainerInput.PICKUP || this.button < 0 || this.button > 1)) {
             return false;
         }
-        final Slot[] inputs = new Slot[station.inputCount()];
+        final Slot[] inputs = new Slot[station.layout().inputs().size()];
         final BedrockItem[] ingredients = new BedrockItem[inputs.length];
         for (int i = 0; i < inputs.length; i++) {
             inputs[i] = stationInput(station, i);
             ingredients[i] = inputs[i].item();
         }
-        final StationContainer.Result result = station.result(ingredients);
+        final InventoryStation.Result result = station.result(ingredients);
         if (result == null) {
             return true;
         }
@@ -194,7 +194,7 @@ record InventoryClick(int containerId, int slot, int button, ContainerInput inpu
             return false;
         }
         for (Map.Entry<Integer, HashedItem> prediction : this.changedSlots.entrySet()) {
-            if (screen instanceof StationContainer station && prediction.getKey() == station.resultSlot()) {
+            if (isResultSlot(screen, prediction.getKey())) {
                 continue;
             }
             final Slot destination = resolve(inventory, screen, prediction.getKey());
@@ -216,7 +216,7 @@ record InventoryClick(int containerId, int slot, int button, ContainerInput inpu
             return false;
         }
         for (Map.Entry<Integer, HashedItem> prediction : this.changedSlots.entrySet()) {
-            if (screen instanceof StationContainer station && prediction.getKey() == station.resultSlot()) {
+            if (isResultSlot(screen, prediction.getKey())) {
                 continue;
             }
             final Slot source = resolve(inventory, screen, prediction.getKey());
@@ -241,12 +241,22 @@ record InventoryClick(int containerId, int slot, int button, ContainerInput inpu
         return slots;
     }
 
-    static Slot stationInput(final StationContainer station, final int input) {
-        final int slot = station.hudSlot(input);
-        return new Slot(station.hud(), slot, station.inputName(input), slot);
+    static Slot stationInput(final InventoryStation station, final int input) {
+        final int slot = station.layout().hudSlot(input);
+        return new Slot(station.hud(), slot, station.layout().inputs().get(input), slot);
+    }
+
+    private static boolean isResultSlot(final Container screen, final int slot) {
+        return screen instanceof InventoryStation station && slot == station.layout().resultSlot();
     }
 
     private static Slot resolve(final InventoryTracker inventory, final Container screen, final int javaSlot) {
+        if (screen instanceof InventoryStation station) {
+            final int input = station.layout().inputIndex(javaSlot);
+            if (input >= 0) {
+                return stationInput(station, input);
+            }
+        }
         if (screen instanceof InventoryContainer) {
             if (javaSlot >= 5 && javaSlot <= 8) {
                 final int slot = javaSlot - 5;
@@ -260,10 +270,6 @@ record InventoryClick(int containerId, int slot, int button, ContainerInput inpu
             }
         } else if (screen instanceof MenuContainer menu && menu.isReady() && javaSlot >= 0) {
             if (javaSlot < menu.menuSize()) {
-                if (menu instanceof StationContainer station) {
-                    final int input = station.inputIndex(javaSlot);
-                    return input >= 0 ? stationInput(station, input) : null;
-                }
                 return menu instanceof ChestContainer ? new Slot(menu, javaSlot, ContainerEnumName.LevelEntityContainer, javaSlot) : null;
             }
             final int slot = javaSlot - menu.menuSize();
@@ -392,7 +398,7 @@ record InventoryClick(int containerId, int slot, int button, ContainerInput inpu
             return mayDrop && this.drop(source, amount(this.item(source)));
         }
 
-        private boolean takeResult(final StationContainer.Result result, final Slot[] inputs, final ItemRewriter rewriter,
+        private boolean takeResult(final InventoryStation.Result result, final Slot[] inputs, final ItemRewriter rewriter,
                                    final Slot[] mainDestinations, final Slot[] extraDestinations, final int times) {
             this.actions.add(new Action(ItemStackRequestActionType.CraftRecipe, wrapper -> {
                 wrapper.write(BedrockTypes.UNSIGNED_VAR_INT, result.networkId());

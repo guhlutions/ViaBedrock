@@ -26,7 +26,6 @@ import com.viaversion.viaversion.protocols.v26_2to26_3.packet.ServerboundPackets
 import net.raphimc.viabedrock.ViaBedrock;
 import net.raphimc.viabedrock.api.model.container.Container;
 import net.raphimc.viabedrock.api.model.container.MenuContainer;
-import net.raphimc.viabedrock.api.model.container.StationContainer;
 import net.raphimc.viabedrock.api.model.container.player.InventoryContainer;
 import net.raphimc.viabedrock.api.model.entity.ClientPlayerEntity;
 import net.raphimc.viabedrock.api.model.entity.Entity;
@@ -286,8 +285,8 @@ public final class InteractionPackets {
                     if (action.source().type() == InventorySourceType.Container_Inventory) {
                         final Container container = inventoryTracker.getContainerClientbound((byte) action.source().containerId(), null, null);
 
-                        if (container == inventoryTracker.getHudContainer() && inventoryTracker.getCurrentContainer() instanceof StationContainer station
-                            && station.hasHudSlot(action.slot())) {
+                        final Container station = container == inventoryTracker.getHudContainer() ? inventoryTracker.getStationForHudSlot(action.slot()) : null;
+                        if (station != null) {
                             container.setItem(action.slot(), action.toItem());
                             PacketFactory.sendJavaContainerSetContent(wrapper.user(), station);
                         } else if (container != null) {

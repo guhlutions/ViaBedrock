@@ -25,9 +25,11 @@ import com.viaversion.viaversion.api.protocol.packet.PacketWrapper;
 import com.viaversion.viaversion.api.type.Types;
 import com.viaversion.viaversion.protocols.v26_2to26_3.packet.ClientboundPackets26_3;
 import net.raphimc.viabedrock.api.model.container.Container;
+import net.raphimc.viabedrock.api.model.container.InventoryStation;
 import net.raphimc.viabedrock.protocol.BedrockProtocol;
 import net.raphimc.viabedrock.protocol.ServerboundBedrockPackets;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.ContainerID;
+import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.ContainerEnumName;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.ContainerType;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.InteractPacketPayload_Action;
 import net.raphimc.viabedrock.protocol.model.BedrockItem;
@@ -36,7 +38,12 @@ import net.raphimc.viabedrock.protocol.storage.EntityTracker;
 import net.raphimc.viabedrock.protocol.storage.InventoryTracker;
 import net.raphimc.viabedrock.protocol.types.BedrockTypes;
 
-public class InventoryContainer extends Container {
+import java.util.Collections;
+
+public class InventoryContainer extends Container implements InventoryStation {
+
+    private static final int CRAFTING_WIDTH = 2;
+    private static final Layout CRAFTING_LAYOUT = new Layout(28, 1, 0, Collections.nCopies(CRAFTING_WIDTH * CRAFTING_WIDTH, ContainerEnumName.CraftingInputContainer));
 
     private byte selectedHotbarSlot = 0;
 
@@ -50,21 +57,33 @@ public class InventoryContainer extends Container {
     }
 
     @Override
+    public final Layout layout() {
+        return CRAFTING_LAYOUT;
+    }
+
+    @Override
+    public final HudContainer hud() {
+        return this.user.get(InventoryTracker.class).getHudContainer();
+    }
+
+    @Override
+    public Result result(final BedrockItem[] inputs) {
+        return this.user.get(InventoryTracker.class).getCraftingRecipes().match(inputs, CRAFTING_WIDTH);
+    }
+
+    @Override
     public Item[] getJavaItems() {
         final InventoryTracker inventoryTracker = this.user.get(InventoryTracker.class);
         final Item[] inventoryItems = super.getJavaItems();
         final Item[] armorItems = inventoryTracker.getArmorContainer().getActualJavaItems();
         final Item[] offhandItems = inventoryTracker.getOffhandContainer().getActualJavaItems();
-        final Container hudContainer = inventoryTracker.getHudContainer();
 
         final Item[] combinedItems = StructuredItem.emptyArray(46);
         System.arraycopy(armorItems, 0, combinedItems, 5, armorItems.length);
         System.arraycopy(inventoryItems, 9, combinedItems, 9, 27);
         System.arraycopy(inventoryItems, 0, combinedItems, 36, 9);
         System.arraycopy(offhandItems, 0, combinedItems, 45, offhandItems.length);
-        for (int i = 0; i < 4; i++) {
-            combinedItems[1 + i] = hudContainer.getJavaItem(28 + i);
-        }
+        this.writeJavaSlots(this.user.get(ItemRewriter.class), combinedItems);
         return combinedItems;
     }
 

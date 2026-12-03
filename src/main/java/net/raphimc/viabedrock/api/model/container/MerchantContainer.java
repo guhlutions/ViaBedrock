@@ -38,7 +38,7 @@ import java.util.List;
 
 public final class MerchantContainer extends StationContainer {
 
-    private static final ContainerEnumName[] INPUTS = {ContainerEnumName.Trade2Ingredient1Container, ContainerEnumName.Trade2Ingredient2Container};
+    private static final Layout LAYOUT = new Layout(4, 0, 2, List.of(ContainerEnumName.Trade2Ingredient1Container, ContainerEnumName.Trade2Ingredient2Container));
 
     private final long merchantId;
     private List<Offer> offers = List.of();
@@ -48,7 +48,7 @@ public final class MerchantContainer extends StationContainer {
     private boolean leveled;
 
     public MerchantContainer(final UserConnection user, final byte containerId, final TextComponent title, final long merchantId) {
-        super(user, containerId, ContainerType.TRADE, title, null, 4, 0, 2, INPUTS);
+        super(user, containerId, ContainerType.TRADE, title, null, LAYOUT);
         this.merchantId = merchantId;
     }
 

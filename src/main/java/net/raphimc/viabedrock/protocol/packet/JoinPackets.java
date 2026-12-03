@@ -624,15 +624,7 @@ public final class JoinPackets {
         playerInfoUpdate.write(Types.VAR_INT, clientPlayer.javaGameMode().ordinal()); // game mode
         playerInfoUpdate.send(BedrockProtocol.class);
 
-        if (joinGameStorage.rainLevel() > 0F || joinGameStorage.lightningLevel() > 0F) {
-            PacketFactory.sendJavaGameEvent(user, GameEventType.START_RAINING, 0F);
-            if (joinGameStorage.rainLevel() > 0F) {
-                PacketFactory.sendJavaGameEvent(user, GameEventType.RAIN_LEVEL_CHANGE, joinGameStorage.rainLevel());
-            }
-            if (joinGameStorage.lightningLevel() > 0F) {
-                PacketFactory.sendJavaGameEvent(user, GameEventType.THUNDER_LEVEL_CHANGE, joinGameStorage.lightningLevel());
-            }
-        }
+        gameSession.initializeWeather(joinGameStorage.rainLevel(), joinGameStorage.lightningLevel());
 
         final PacketWrapper setTime = PacketWrapper.create(ClientboundBedrockPackets.SET_TIME, user);
         setTime.write(BedrockTypes.VAR_INT, joinGameStorage.currentTime()); // time of day

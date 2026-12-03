@@ -694,10 +694,9 @@ public class ChunkTracker extends StoredObject {
         }
 
         final IntSet motionBlockingBlockStates = BedrockProtocol.MAPPINGS.getJavaHeightMapBlockStates().get("motion_blocking");
+        // Heightmaps store distances from minY, so an empty column has height zero.
         final int[] worldSurface = new int[16 * 16];
         final int[] motionBlocking = new int[16 * 16];
-        Arrays.fill(worldSurface, Integer.MIN_VALUE);
-        Arrays.fill(motionBlocking, Integer.MIN_VALUE);
         for (int x = 0; x < 16; x++) {
             for (int z = 0; z < 16; z++) {
                 final int index = (z << 4) + x;
@@ -713,22 +712,15 @@ public class ChunkTracker extends StoredObject {
                         if (blockState != ProtocolConstants.JAVA_AIR_ID) {
                             final int value = (idx << 4) + y + 1;
 
-                            if (worldSurface[index] == Integer.MIN_VALUE) {
+                            if (worldSurface[index] == 0) {
                                 worldSurface[index] = value;
                             }
-                            if (motionBlocking[index] == Integer.MIN_VALUE && motionBlockingBlockStates.contains(blockState)) {
+                            if (motionBlocking[index] == 0 && motionBlockingBlockStates.contains(blockState)) {
                                 motionBlocking[index] = value;
                                 break FIND_Y;
                             }
                         }
                     }
-                }
-
-                if (worldSurface[index] == Integer.MIN_VALUE) {
-                    worldSurface[index] = this.minY;
-                }
-                if (motionBlocking[index] == Integer.MIN_VALUE) {
-                    motionBlocking[index] = this.minY;
                 }
             }
         }

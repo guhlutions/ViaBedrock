@@ -17,8 +17,12 @@
  */
 package net.raphimc.viabedrock.test;
 
+import com.viaversion.nbt.tag.CompoundTag;
 import com.viaversion.viaversion.api.connection.StorableObject;
 import com.viaversion.viaversion.api.minecraft.BlockPosition;
+import com.viaversion.viaversion.api.minecraft.chunks.Chunk;
+import com.viaversion.viaversion.api.minecraft.chunks.Heightmap;
+import com.viaversion.viaversion.api.minecraft.chunks.PaletteType;
 import com.viaversion.viaversion.api.minecraft.entities.EntityTypes26_3;
 import com.viaversion.viaversion.api.minecraft.entitydata.EntityData;
 import com.viaversion.viaversion.api.protocol.packet.Direction;
@@ -26,17 +30,23 @@ import com.viaversion.viaversion.api.protocol.packet.PacketType;
 import com.viaversion.viaversion.api.protocol.packet.State;
 import com.viaversion.viaversion.api.protocol.version.ProtocolVersion;
 import com.viaversion.viaversion.api.type.Types;
+import com.viaversion.viaversion.api.type.types.chunk.ChunkType26_1;
 import com.viaversion.viaversion.connection.UserConnectionImpl;
 import com.viaversion.viaversion.exception.CancelException;
 import com.viaversion.viaversion.protocol.ProtocolPipelineImpl;
 import com.viaversion.viaversion.protocol.packet.PacketWrapperImpl;
 import com.viaversion.viaversion.protocols.v26_2to26_3.packet.ClientboundPackets26_3;
 import com.viaversion.viaversion.protocols.v26_2to26_3.packet.ServerboundPackets26_3;
+import com.viaversion.viaversion.util.CompactArrayUtil;
+import com.viaversion.viaversion.util.MathUtil;
 import com.vdurmont.semver4j.Semver;
 import io.netty.buffer.ByteBuf;
+import io.netty.buffer.ByteBufUtil;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.embedded.EmbeddedChannel;
 import net.raphimc.viabedrock.api.BedrockProtocolVersion;
+import net.raphimc.viabedrock.api.chunk.bitarray.BitArrayVersion;
+import net.raphimc.viabedrock.api.chunk.datapalette.BedrockDataPalette;
 import net.raphimc.viabedrock.api.model.entity.ClientPlayerEntity;
 import net.raphimc.viabedrock.api.model.entity.Entity;
 import net.raphimc.viabedrock.protocol.BedrockProtocol;
@@ -50,8 +60,11 @@ import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.ActorEvent;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.GameType;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.ItemVersion;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.SharedTypes_Legacy_ActorDamageCause;
+import net.raphimc.viabedrock.protocol.data.enums.java.GameEventType;
+import net.raphimc.viabedrock.protocol.data.enums.java.generated.HeightmapType;
 import net.raphimc.viabedrock.protocol.data.enums.java.generated.PlayerActionAction;
 import net.raphimc.viabedrock.protocol.data.enums.java.generated.SoundSource;
+import net.raphimc.viabedrock.protocol.data.generated.java.RegistryKeys;
 import net.raphimc.viabedrock.protocol.model.BedrockItem;
 import net.raphimc.viabedrock.protocol.model.BlockProperties;
 import net.raphimc.viabedrock.protocol.model.ItemEntry;
@@ -102,10 +115,13 @@ public final class WorldSoundsTest extends UserConnectionImpl implements AutoClo
                 test.placementSounds();
                 test.localDestructionSounds();
             }
+            try (WorldSoundsTest test = new WorldSoundsTest(protocol, ProtocolConstants.JAVA_VERSION)) {
+                test.weather();
+            }
             try (WorldSoundsTest test = new WorldSoundsTest(protocol, ProtocolVersion.v26_2)) {
                 test.olderClient();
             }
-            System.out.println("Placement, mining hit, block destruction, mob and global sound tests passed");
+            System.out.println("Placement, mining hit, block destruction, mob, global sound and weather tests passed");
         } finally {
             ToolPlatform.shutdown();
         }
@@ -328,6 +344,95 @@ public final class WorldSoundsTest extends UserConnectionImpl implements AutoClo
             check(stop.readUnsignedByte() == 1 && Types.VAR_INT.readPrimitive(stop) == SoundSource.RECORDS.ordinal(), "Stopping a record did not target the records channel");
         } finally {
             stop.release();
+        }
+    }
+
+    private void weather() throws Exception {
+        this.chunks = new ChunkTracker(this, Dimension.OVERWORLD);
+        final GameSessionStorage game = this.get(GameSessionStorage.class);
+        this.levelEvent(LevelEvent.StartRaining, PLAYER_POSITION, 65535);
+        this.expectWeatherEvent(GameEventType.START_RAINING, 0F);
+        this.expectWeatherEvent(GameEventType.RAIN_LEVEL_CHANGE, 1F);
+        this.expectWeatherChunk(-1, 1, "plains", true);
+
+        final Position3f moved = new Position3f(32.5F, 66F, 20.25F);
+        this.player.setPosition(moved);
+        this.expectWeatherChunk(2, 1, "forest", true);
+        this.expectWeatherChunk(3, 1, "desert", false);
+        this.levelEvent(LevelEvent.StartThunderstorm, moved, 65535);
+        this.expectWeatherEvent(GameEventType.THUNDER_LEVEL_CHANGE, 1F);
+        check(this.packets.isEmpty(), "Starting thunder reset or moved the rain");
+
+        this.chunks = new ChunkTracker(this, Dimension.NETHER);
+        game.syncWeather();
+        check(this.packets.isEmpty(), "The Overworld storm was sent to the Nether");
+        this.chunks = new ChunkTracker(this, Dimension.OVERWORLD);
+        game.syncWeather();
+        this.expectWeatherEvent(GameEventType.START_RAINING, 0F);
+        this.expectWeatherEvent(GameEventType.RAIN_LEVEL_CHANGE, 1F);
+        this.expectWeatherEvent(GameEventType.THUNDER_LEVEL_CHANGE, 1F);
+        this.levelEvent(LevelEvent.StopThunderstorm, moved, 0);
+        this.expectWeatherEvent(GameEventType.THUNDER_LEVEL_CHANGE, 0F);
+        this.levelEvent(LevelEvent.StopRaining, moved, 0);
+        this.expectWeatherEvent(GameEventType.STOP_RAINING, 0F);
+        this.expectWeatherEvent(GameEventType.RAIN_LEVEL_CHANGE, 0F);
+        check(this.packets.isEmpty(), "Unexpected weather packets remained");
+    }
+
+    private void expectWeatherChunk(final int x, final int z, final String biome, final boolean precipitation) throws Exception {
+        final ByteBuf data = Unpooled.buffer();
+        final int sections = this.chunks.getWorldHeight() >> 4;
+        final ByteBuf packet = Unpooled.buffer();
+        try {
+            final BedrockDataPalette palette = new BedrockDataPalette(BitArrayVersion.V0);
+            palette.addId(BedrockProtocol.MAPPINGS.getBedrockBiomes().get(biome));
+            BedrockTypes.RUNTIME_DATA_PALETTE.write(data, palette);
+            for (int section = 1; section < sections; section++) {
+                BedrockTypes.RUNTIME_DATA_PALETTE.write(data, null); // Use the previous section's biome.
+            }
+            data.writeByte(0); // No border blocks.
+            BedrockTypes.VAR_INT.write(packet, x);
+            BedrockTypes.VAR_INT.write(packet, z);
+            BedrockTypes.VAR_INT.write(packet, Dimension.OVERWORLD.ordinal());
+            packet.writeZero(4); // No block sections, subchunk requests, cache or blob IDs.
+            BedrockTypes.BYTE_ARRAY.write(packet, ByteBufUtil.getBytes(data));
+            packet.writeBoolean(false); // Initial chunk, no biome update.
+            this.receive(ClientboundBedrockPackets.LEVEL_CHUNK, packet.retain());
+        } finally {
+            packet.release();
+            data.release();
+        }
+
+        final CompoundTag registry = this.get(GameSessionStorage.class).getJavaRegistries().getCompoundTag(RegistryKeys.WORLDGEN_BIOME);
+        final int blockBits = MathUtil.ceilLog2(BedrockProtocol.MAPPINGS.getJavaBlockStates().size());
+        final ByteBuf javaPacket = this.expect(ClientboundPackets26_3.LEVEL_CHUNK_WITH_LIGHT);
+        try {
+            final Chunk chunk = new ChunkType26_1(sections, blockBits, MathUtil.ceilLog2(registry.size())).read(javaPacket);
+            check(chunk.getX() == x && chunk.getZ() == z, "The translated chunk has the wrong position");
+            final int cameraSection = (66 - this.chunks.getMinY()) >> 4;
+            final int biomeId = chunk.getSections()[cameraSection].palette(PaletteType.BIOMES).idAt(0);
+            final String sentBiome = List.copyOf(registry.keySet()).get(biomeId);
+            check(sentBiome.equals("minecraft:" + biome) && (registry.getCompoundTag(sentBiome).getNumberTag("has_precipitation").asByte() != 0) == precipitation,
+                "Rain would use a different biome at the new camera position");
+            for (Heightmap map : chunk.heightmaps()) {
+                if (map.type() == HeightmapType.MOTION_BLOCKING.ordinal()) {
+                    CompactArrayUtil.iterateCompactArrayWithPadding(MathUtil.ceilLog2(this.chunks.getWorldHeight() + 1), 256, map.data(),
+                        (column, height) -> check(height == 0, "An empty column blocked precipitation at column " + column));
+                    return;
+                }
+            }
+            throw new AssertionError("Missing heightmap for precipitation");
+        } finally {
+            javaPacket.release();
+        }
+    }
+
+    private void expectWeatherEvent(final GameEventType type, final float level) {
+        final ByteBuf packet = this.expect(ClientboundPackets26_3.GAME_EVENT);
+        try {
+            check(packet.readUnsignedByte() == type.ordinal() && packet.readFloat() == level && !packet.isReadable(), "Incorrect global weather event " + type);
+        } finally {
+            packet.release();
         }
     }
 

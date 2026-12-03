@@ -24,10 +24,13 @@ import com.viaversion.viaversion.api.connection.UserConnection;
 import com.viaversion.viaversion.libs.fastutil.ints.IntIntImmutablePair;
 import com.viaversion.viaversion.libs.fastutil.ints.IntIntPair;
 import com.viaversion.viaversion.libs.mcstructs.text.TextComponent;
+import net.raphimc.viabedrock.api.util.PacketFactory;
 import net.raphimc.viabedrock.protocol.BedrockProtocol;
 import net.raphimc.viabedrock.protocol.data.JavaRegistries;
+import net.raphimc.viabedrock.protocol.data.enums.Dimension;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.ChatRestrictionLevel;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.GameType;
+import net.raphimc.viabedrock.protocol.data.enums.java.GameEventType;
 
 import java.util.HashMap;
 import java.util.HashSet;
@@ -45,6 +48,8 @@ public class GameSessionStorage extends StoredObject {
     private int movementRewindHistorySize;
     private GameType levelGameType;
     private long levelTime;
+    private float rainLevel;
+    private float thunderLevel;
     private boolean hardcoreMode;
     private ChatRestrictionLevel chatRestrictionLevel;
     private boolean commandsEnabled;
@@ -58,6 +63,52 @@ public class GameSessionStorage extends StoredObject {
         super(user);
 
         this.bedrockDimensionDefinitions.put("minecraft:the_nether", new IntIntImmutablePair(0, 128));
+    }
+
+    public void initializeWeather(final float rainLevel, final float thunderLevel) {
+        this.rainLevel = clampWeatherLevel(rainLevel);
+        this.thunderLevel = clampWeatherLevel(thunderLevel);
+        this.syncWeather();
+    }
+
+    public void setRainLevel(final float level) {
+        final boolean wasRaining = this.rainLevel > 0F;
+        this.rainLevel = clampWeatherLevel(level);
+        if (this.hasWeather()) {
+            final boolean raining = this.rainLevel > 0F;
+            if (raining != wasRaining) {
+                PacketFactory.sendJavaGameEvent(this.user(), raining ? GameEventType.START_RAINING : GameEventType.STOP_RAINING, 0F);
+            }
+            PacketFactory.sendJavaGameEvent(this.user(), GameEventType.RAIN_LEVEL_CHANGE, this.rainLevel);
+        }
+    }
+
+    public void setThunderLevel(final float level) {
+        this.thunderLevel = clampWeatherLevel(level);
+        if (this.hasWeather()) {
+            PacketFactory.sendJavaGameEvent(this.user(), GameEventType.THUNDER_LEVEL_CHANGE, this.thunderLevel);
+        }
+    }
+
+    public void syncWeather() {
+        if (this.hasWeather()) {
+            if (this.rainLevel > 0F) {
+                PacketFactory.sendJavaGameEvent(this.user(), GameEventType.START_RAINING, 0F);
+                PacketFactory.sendJavaGameEvent(this.user(), GameEventType.RAIN_LEVEL_CHANGE, this.rainLevel);
+            }
+            if (this.thunderLevel > 0F) {
+                PacketFactory.sendJavaGameEvent(this.user(), GameEventType.THUNDER_LEVEL_CHANGE, this.thunderLevel);
+            }
+        }
+    }
+
+    private boolean hasWeather() {
+        final ChunkTracker chunks = this.user().get(ChunkTracker.class);
+        return chunks != null && chunks.getDimension() == Dimension.OVERWORLD;
+    }
+
+    private static float clampWeatherLevel(final float level) {
+        return Float.isFinite(level) ? Math.min(1F, Math.max(0F, level)) : 0F;
     }
 
     public CompoundTag getJavaRegistries() {

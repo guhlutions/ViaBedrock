@@ -56,6 +56,7 @@ import net.raphimc.viabedrock.protocol.rewriter.ItemRewriter;
 import net.raphimc.viabedrock.protocol.storage.BreakingTracker;
 import net.raphimc.viabedrock.protocol.storage.ChunkTracker;
 import net.raphimc.viabedrock.protocol.storage.EntityTracker;
+import net.raphimc.viabedrock.protocol.storage.GameSessionStorage;
 import net.raphimc.viabedrock.protocol.storage.ResourcePackStorage;
 import net.raphimc.viabedrock.protocol.types.BedrockTypes;
 
@@ -353,22 +354,19 @@ public final class WorldEffectPackets {
                     wrapper.cancel();
                 }
                 case StartRaining -> {
-                    PacketFactory.sendJavaGameEvent(wrapper.user(), GameEventType.START_RAINING, 0F);
-                    PacketFactory.sendJavaGameEvent(wrapper.user(), GameEventType.RAIN_LEVEL_CHANGE, data / 65535F);
+                    wrapper.user().get(GameSessionStorage.class).setRainLevel(data / 65535F);
                     wrapper.cancel();
                 }
                 case StopRaining -> {
-                    PacketFactory.sendJavaGameEvent(wrapper.user(), GameEventType.STOP_RAINING, 0F);
-                    PacketFactory.sendJavaGameEvent(wrapper.user(), GameEventType.RAIN_LEVEL_CHANGE, 0F);
+                    wrapper.user().get(GameSessionStorage.class).setRainLevel(0F);
                     wrapper.cancel();
                 }
                 case StartThunderstorm -> {
-                    PacketFactory.sendJavaGameEvent(wrapper.user(), GameEventType.START_RAINING, 0F);
-                    PacketFactory.sendJavaGameEvent(wrapper.user(), GameEventType.THUNDER_LEVEL_CHANGE, data / 65535F);
+                    wrapper.user().get(GameSessionStorage.class).setThunderLevel(data / 65535F);
                     wrapper.cancel();
                 }
                 case StopThunderstorm -> {
-                    PacketFactory.sendJavaGameEvent(wrapper.user(), GameEventType.THUNDER_LEVEL_CHANGE, 0F);
+                    wrapper.user().get(GameSessionStorage.class).setThunderLevel(0F);
                     wrapper.cancel();
                 }
                 case GlobalPause -> {

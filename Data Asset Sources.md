@@ -86,9 +86,17 @@ This file can be dumped with the Fabric mod in `generator`.
 
 This file can be dumped with the Fabric mod in `generator`.
 
+### data/java/interactable_blocks.json
+
+The Fabric mod in `generator` lists Java blocks whose classes override an interaction with or without a held item.
+
 ### data/java/registries.nbt
 
 This file can be dumped from a vanilla server with the Fabric mod in `generator`.
+
+### data/java/sturdy_top_blockstates.nbt
+
+The Fabric mod in `generator` lists Java block states with a sturdy upward face in an empty block view.
 
 ### data/java/tags.nbt
 

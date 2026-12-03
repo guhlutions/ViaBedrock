@@ -24,11 +24,13 @@ import com.viaversion.viaversion.api.type.Types;
 import com.viaversion.viaversion.protocols.v26_2to26_3.packet.ClientboundPackets26_3;
 import com.viaversion.viaversion.protocols.v26_2to26_3.packet.ServerboundPackets26_3;
 import net.raphimc.viabedrock.ViaBedrock;
+import net.raphimc.viabedrock.api.model.BlockState;
 import net.raphimc.viabedrock.api.model.container.Container;
 import net.raphimc.viabedrock.api.model.container.MenuContainer;
 import net.raphimc.viabedrock.api.model.container.player.InventoryContainer;
 import net.raphimc.viabedrock.api.model.entity.ClientPlayerEntity;
 import net.raphimc.viabedrock.api.model.entity.Entity;
+import net.raphimc.viabedrock.api.util.MathUtil;
 import net.raphimc.viabedrock.api.util.PacketFactory;
 import net.raphimc.viabedrock.protocol.BedrockProtocol;
 import net.raphimc.viabedrock.protocol.ClientboundBedrockPackets;
@@ -58,6 +60,7 @@ import net.raphimc.viabedrock.protocol.storage.InventoryTracker;
 import net.raphimc.viabedrock.protocol.types.BedrockTypes;
 
 import java.util.List;
+import java.util.Set;
 import java.util.logging.Level;
 
 public final class InteractionPackets {
@@ -212,11 +215,23 @@ public final class InteractionPackets {
             final BedrockItem heldItem = inventory.getSelectedHotbarItem();
             final BlockPosition adjacent = position.getRelative(face);
             final BlockPosition resultPosition = insideBlock ? position : adjacent;
-            final String itemIdentifier = wrapper.user().get(ItemRewriter.class).getItems().inverse().get(heldItem.identifier());
-            if (!heldItem.isEmpty() && clientPlayer.abilities().getBooleanValue(AbilitiesIndex.Build)) {
+            final ItemRewriter items = wrapper.user().get(ItemRewriter.class);
+            final BlockStateRewriter blocks = wrapper.user().get(BlockStateRewriter.class);
+            final String itemIdentifier = items.getItems().inverse().get(heldItem.identifier());
+            final boolean placing = !heldItem.isEmpty() && clientPlayer.abilities().getBooleanValue(AbilitiesIndex.Build);
+            final int clickedState = chunkTracker.getBlockState(position);
+            final BlockState clickedBlock = BedrockProtocol.MAPPINGS.getJavaBlockStates().inverse().get(blocks.javaId(clickedState));
+            final boolean interacting = !clientPlayer.isSneaking() && isInteractable(clickedBlock);
+            final BlockHit javaHit = new BlockHit(position, direction, clickPosition);
+            final BlockHit bedrockHit = placing && !insideBlock && clickedBlock != null && !interacting
+                ? bedrockPlacementHit(chunkTracker, blocks, javaHit, adjacent, itemIdentifier, clientPlayer.isSneaking()) : javaHit;
+            if (placing || (interacting && chunkTracker.isDoorState(clickedState))) {
                 // Placeable items such as beds and signs can have no block runtime ID.
-                chunkTracker.awaitBlockPlacement(sequence, position, adjacent, heldItem.blockRuntimeId());
-                final BlockStateRewriter blocks = wrapper.user().get(BlockStateRewriter.class);
+                chunkTracker.awaitBlockPlacement(sequence, position, adjacent, interacting ? 0 : heldItem.blockRuntimeId());
+            } else {
+                chunkTracker.acknowledgeBlockChange(sequence);
+            }
+            if (placing) {
                 String soundGroup = heldItem.blockRuntimeId() != 0 ? blocks.soundGroup(heldItem.blockRuntimeId()) : null;
                 if (soundGroup == null) {
                     soundGroup = BedrockProtocol.MAPPINGS.getBedrockBlockSounds().get(itemIdentifier);
@@ -225,8 +240,6 @@ public final class InteractionPackets {
                     // A placement may replace the clicked block or use the space next to that face.
                     chunkTracker.recordLocalPlacement(position, adjacent, soundGroup);
                 }
-            } else {
-                chunkTracker.acknowledgeBlockChange(sequence);
             }
 
             // The bedrock client will send a start item use on action to the server first.
@@ -234,14 +247,15 @@ public final class InteractionPackets {
                 wrapper.user(),
                 clientPlayer.runtimeId(),
                 PlayerActionType.StartItemUseOn,
-                position,
+                bedrockHit.position(),
                 resultPosition,
-                faceInt
+                bedrockHit.direction().verticalId()
             );
 
             // With a server-authoritative inventory the server computes any change to the held stack.
+            final boolean inventoryServerAuthoritative = wrapper.user().get(GameSessionStorage.class).isInventoryServerAuthoritative();
             List<InventoryActionData> actions = List.of();
-            if (!wrapper.user().get(GameSessionStorage.class).isInventoryServerAuthoritative()) {
+            if (!inventoryServerAuthoritative) {
                 BedrockItem predictedToItem = heldItem.copy();
                 if (predictedToItem.blockRuntimeId() != 0 && clientPlayer.javaGameMode() != GameMode.CREATIVE) {
                     predictedToItem.setAmount(predictedToItem.amount() - 1);
@@ -257,6 +271,7 @@ public final class InteractionPackets {
                 ));
             }
 
+            final int targetBlock = chunkTracker.getBlockState(bedrockHit.position());
             final BedrockInventoryTransaction inventoryTransaction = new BedrockInventoryTransaction(
                 0, // legacy request id
                 null,
@@ -265,15 +280,16 @@ public final class InteractionPackets {
                 new InventoryTransactionData.UseItemTransactionData(
                     ItemUseActionType.Place,
                     ItemUseTriggerType.Player_Input,
-                    position,
-                    faceInt,
+                    bedrockHit.position(),
+                    bedrockHit.direction().verticalId(),
                     inventory.getSelectedHotbarSlot(),
                     HandSlot.Mainhand,
                     heldItem,
                     clientPlayer.position(),
-                    clickPosition,
-                    chunkTracker.getBlockState(position),
-                    ItemUsePredictedResult.Success,
+                    bedrockHit.offset(),
+                    targetBlock,
+                    // Java predicts the placement locally, but the proxy has no predicted Bedrock block states.
+                    ItemUsePredictedResult.Failure,
                     ItemUseClientCooldownState.Off
                 )
             );
@@ -281,6 +297,10 @@ public final class InteractionPackets {
             transactionPacket.write(inventoryTransactionRewriter.getInventoryTransactionType(), inventoryTransaction);
 
             transactionPacket.sendToServer(BedrockProtocol.class);
+            ViaBedrock.getPlatform().getLogger().log(Level.FINE, "Sent block interaction " + sequence + " with " + itemIdentifier
+                + " x" + heldItem.amount() + " (slot " + inventory.getSelectedHotbarSlot() + ", net ID " + heldItem.netId()
+                + ", item state " + heldItem.networkBlockRuntimeId() + ", server-authoritative inventory " + inventoryServerAuthoritative
+                + ") at " + bedrockHit.position() + " toward " + resultPosition + " (target state " + targetBlock + ", hit " + bedrockHit.offset() + ")");
 
             // Bedrock sends a stop item use on after the transaction packet
             PlayerActionPacketFactory.sendBedrockPlayerAction(
@@ -386,7 +406,43 @@ public final class InteractionPackets {
 
     }
 
+    private static BlockHit bedrockPlacementHit(final ChunkTracker chunks, final BlockStateRewriter blocks, final BlockHit hit,
+                                               final BlockPosition destination, final String itemIdentifier, final boolean sneaking) {
+        if (!hit.direction().isHorizontal() || !BedrockProtocol.MAPPINGS.getBedrockItemTags().getOrDefault(itemIdentifier, Set.of()).contains("minecraft:door")) {
+            return hit;
+        }
+
+        final int air = chunks.bedrockAirId();
+        if (chunks.getBlockState(destination) != air || chunks.getBlockState(destination.getRelative(BlockFace.TOP)) != air) {
+            return hit;
+        }
+
+        // Bedrock requires doors to be placed against the top face of their support (MCPE-139010).
+        final BlockPosition support = destination.getRelative(BlockFace.BOTTOM);
+        final int supportState = blocks.javaId(chunks.getBlockState(support));
+        if (!BedrockProtocol.MAPPINGS.hasSturdyTop(supportState)) {
+            return hit;
+        }
+
+        final BlockState supportBlock = BedrockProtocol.MAPPINGS.getJavaBlockStates().inverse().get(supportState);
+        if (supportBlock == null || (!sneaking && isInteractable(supportBlock))) {
+            return hit;
+        }
+
+        final float x = hit.offset().x() + (hit.position().x() - support.x());
+        final float z = hit.offset().z() + (hit.position().z() - support.z());
+        final Position3f onTop = new Position3f(MathUtil.clamp(x, 0.001F, 0.999F), 1F, MathUtil.clamp(z, 0.001F, 0.999F));
+        return new BlockHit(support, Direction.UP, onTop);
+    }
+
+    private static boolean isInteractable(final BlockState block) {
+        return block != null && BedrockProtocol.MAPPINGS.getJavaInteractableBlocks().contains(block.namespacedIdentifier());
+    }
+
     private InteractionPackets() {
+    }
+
+    private record BlockHit(BlockPosition position, Direction direction, Position3f offset) {
     }
 
 }

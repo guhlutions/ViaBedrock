@@ -65,38 +65,53 @@ import net.raphimc.viabedrock.protocol.types.array.ByteArrayType;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Consumer;
 import java.util.logging.Level;
 
 public final class WorldPackets {
 
-    private static final PacketHandler UPDATE_BLOCK_HANDLER = wrapper -> {
-        final ChunkTracker chunkTracker = wrapper.user().get(ChunkTracker.class);
-        final BlockPosition position = wrapper.get(Types.BLOCK_POSITION1_14, 0);
-        final int blockState = wrapper.read(BedrockTypes.UNSIGNED_VAR_INT); // block state
-        wrapper.read(BedrockTypes.UNSIGNED_VAR_INT); // flags
-        final int layer = wrapper.read(BedrockTypes.UNSIGNED_VAR_INT); // layer
-        if (layer < 0 || layer > 1) {
-            wrapper.cancel();
-            return;
-        }
+    private static PacketHandler updateBlockHandler(final boolean synced) {
+        return wrapper -> {
+            final ChunkTracker chunkTracker = wrapper.user().get(ChunkTracker.class);
+            final BlockPosition position = wrapper.get(Types.BLOCK_POSITION1_14, 0);
+            final int blockState = wrapper.read(BedrockTypes.UNSIGNED_VAR_INT); // block state
+            wrapper.read(BedrockTypes.UNSIGNED_VAR_INT); // flags
+            final int layer = wrapper.read(BedrockTypes.UNSIGNED_VAR_INT); // layer
+            if (synced) {
+                wrapper.read(BedrockTypes.UNSIGNED_VAR_LONG); // entity runtime id
+                wrapper.read(BedrockTypes.UNSIGNED_VAR_LONG); // block sync type
+            }
+            if (layer < 0 || layer > 1) {
+                wrapper.cancel();
+                return;
+            }
 
-        final IntObjectPair<BlockEntity> remappedBlock = chunkTracker.handleBlockChange(position, layer, blockState);
-        if (remappedBlock == null) {
-            wrapper.cancel();
-            return;
-        }
+            final IntObjectPair<BlockEntity> remappedBlock = chunkTracker.handleBlockChange(position, layer, blockState);
+            if (remappedBlock == null) {
+                wrapper.cancel();
+                return;
+            }
 
-        wrapper.write(Types.VAR_INT, remappedBlock.keyInt()); // block state
+            wrapper.write(Types.VAR_INT, remappedBlock.keyInt()); // block state
 
-        if (remappedBlock.value() != null) {
-            wrapper.send(BedrockProtocol.class);
-            wrapper.cancel();
-            PacketFactory.sendJavaBlockEntityData(wrapper.user(), position, remappedBlock.value());
-        }
-    };
+            final BlockPosition otherDoorHalf = layer == 0 ? chunkTracker.getOtherDoorHalf(position) : null;
+            if (otherDoorHalf != null || remappedBlock.value() != null) {
+                wrapper.send(BedrockProtocol.class);
+                wrapper.cancel();
+                if (otherDoorHalf != null) {
+                    PacketFactory.sendJavaBlockUpdate(wrapper.user(), otherDoorHalf, chunkTracker.getJavaBlockState(otherDoorHalf));
+                }
+                if (remappedBlock.value() != null) {
+                    PacketFactory.sendJavaBlockEntityData(wrapper.user(), position, remappedBlock.value());
+                }
+            }
+        };
+    }
 
     public static void register(final BedrockProtocol protocol) {
         protocol.registerClientbound(ClientboundBedrockPackets.SET_SPAWN_POSITION, ClientboundPackets26_3.SET_DEFAULT_SPAWN_POSITION, wrapper -> {
@@ -402,16 +417,14 @@ public final class WorldPackets {
             @Override
             protected void register() {
                 map(BedrockTypes.BLOCK_POSITION, Types.BLOCK_POSITION1_14); // position
-                handler(UPDATE_BLOCK_HANDLER);
+                handler(updateBlockHandler(false));
             }
         });
         protocol.registerClientbound(ClientboundBedrockPackets.UPDATE_BLOCK_SYNCED, ClientboundPackets26_3.BLOCK_UPDATE, new PacketHandlers() {
             @Override
             protected void register() {
                 map(BedrockTypes.BLOCK_POSITION, Types.BLOCK_POSITION1_14); // position
-                handler(UPDATE_BLOCK_HANDLER);
-                read(BedrockTypes.UNSIGNED_VAR_LONG); // entity runtime id
-                read(BedrockTypes.UNSIGNED_VAR_LONG); // block sync type
+                handler(updateBlockHandler(true));
             }
         });
         protocol.registerClientbound(ClientboundBedrockPackets.UPDATE_SUB_CHUNK_BLOCKS, null, wrapper -> {
@@ -422,8 +435,9 @@ public final class WorldPackets {
             blockUpdatesArray[0] = wrapper.read(BedrockTypes.BLOCK_CHANGE_ENTRY_ARRAY); // standard blocks
             blockUpdatesArray[1] = wrapper.read(BedrockTypes.BLOCK_CHANGE_ENTRY_ARRAY); // extra blocks
 
-            final Map<BlockPosition, List<BlockChangeRecord>> blockChanges = new HashMap<>();
+            final Map<BlockPosition, Integer> updatedBlocks = new LinkedHashMap<>();
             final Map<BlockPosition, BlockEntity> blockEntities = new HashMap<>();
+            final Set<BlockPosition> changedDoors = new HashSet<>();
             for (int layer = 0; layer < blockUpdatesArray.length; layer++) {
                 for (BlockChangeEntry entry : blockUpdatesArray[layer]) {
                     final IntObjectPair<BlockEntity> remappedBlock = chunkTracker.handleBlockChange(entry.position(), layer, entry.blockState());
@@ -433,11 +447,30 @@ public final class WorldPackets {
                     if (remappedBlock.value() != null) {
                         blockEntities.put(entry.position(), remappedBlock.value());
                     }
-
-                    final BlockPosition chunkPosition = new BlockPosition(entry.position().x() >> 4, entry.position().y() >> 4, entry.position().z() >> 4);
-                    final BlockPosition relative = new BlockPosition(entry.position().x() & 0xF, entry.position().y() & 0xF, entry.position().z() & 0xF);
-                    blockChanges.computeIfAbsent(chunkPosition, k -> new ArrayList<>()).add(new BlockChangeRecord1_16_2(relative.x(), relative.y(), relative.z(), remappedBlock.keyInt()));
+                    updatedBlocks.put(entry.position(), remappedBlock.keyInt());
+                    if (layer == 0 && chunkTracker.isDoorState(entry.blockState())) {
+                        changedDoors.add(entry.position());
+                    }
                 }
+            }
+
+            // Both halves can be updated in one Bedrock packet in either order.
+            for (BlockPosition position : changedDoors) {
+                if (chunkTracker.isDoorState(chunkTracker.getBlockState(position))) {
+                    updatedBlocks.put(position, chunkTracker.getJavaBlockState(position));
+                    final BlockPosition other = chunkTracker.getOtherDoorHalf(position);
+                    if (other != null) {
+                        updatedBlocks.put(other, chunkTracker.getJavaBlockState(other));
+                    }
+                }
+            }
+
+            final Map<BlockPosition, List<BlockChangeRecord>> blockChanges = new HashMap<>();
+            for (Map.Entry<BlockPosition, Integer> entry : updatedBlocks.entrySet()) {
+                final BlockPosition position = entry.getKey();
+                final BlockPosition chunkPosition = new BlockPosition(position.x() >> 4, position.y() >> 4, position.z() >> 4);
+                blockChanges.computeIfAbsent(chunkPosition, k -> new ArrayList<>())
+                    .add(new BlockChangeRecord1_16_2(position.x() & 15, position.y() & 15, position.z() & 15, entry.getValue()));
             }
 
             for (Map.Entry<BlockPosition, List<BlockChangeRecord>> entry : blockChanges.entrySet()) {

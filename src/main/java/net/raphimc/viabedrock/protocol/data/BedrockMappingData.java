@@ -91,6 +91,7 @@ public class BedrockMappingData extends MappingDataBase {
     // Block states
     private BlockStateUpgrader bedrockBlockStateUpgrader;
     private BiMap<String, Integer> javaBlocks;
+    private Set<String> javaInteractableBlocks;
     private BiMap<BlockState, Integer> javaBlockStates;
     private Set<BedrockBlockState> bedrockBlockStates;
     private Map<BlockState, BlockState> bedrockToJavaBlockStates;
@@ -102,6 +103,7 @@ public class BedrockMappingData extends MappingDataBase {
     private IntSet javaFluidBlockStates;
     private Int2IntMap javaPottedBlockStates;
     private Map<String, IntSet> javaHeightMapBlockStates;
+    private IntSet javaSturdyTopBlockStates;
     private Set<String> dataDrivenBedrockBlocks;
 
     // Biomes
@@ -225,6 +227,19 @@ public class BedrockMappingData extends MappingDataBase {
             for (int i = 0; i < javaBlocksJson.size(); i++) {
                 this.javaBlocks.put(Key.namespaced(javaBlocksJson.get(i).getAsString()), i);
             }
+
+            final JsonArray javaInteractableBlocksJson = this.readJson("java/interactable_blocks.json", JsonArray.class);
+            final Set<String> javaInteractableBlocks = new HashSet<>(javaInteractableBlocksJson.size());
+            for (JsonElement entry : javaInteractableBlocksJson) {
+                final String identifier = entry.getAsString();
+                if (!this.javaBlocks.containsKey(identifier)) {
+                    throw new RuntimeException("Unknown interactive Java block: " + identifier);
+                }
+                if (!javaInteractableBlocks.add(identifier)) {
+                    throw new RuntimeException("Duplicate interactive Java block: " + identifier);
+                }
+            }
+            this.javaInteractableBlocks = Set.copyOf(javaInteractableBlocks);
 
             final JsonArray javaBlockStatesJson = javaViaMappingJson.getAsJsonArray("blockstates");
             this.javaBlockStates = HashBiMap.create(javaBlockStatesJson.size());
@@ -353,6 +368,14 @@ public class BedrockMappingData extends MappingDataBase {
                     blockStates.add(blockState);
                 }
                 this.javaHeightMapBlockStates.put(entry.getKey(), blockStates);
+            }
+
+            final int[] sturdyTopBlockStates = this.readNbt("java/sturdy_top_blockstates.nbt").getIntArrayTag("blockstates").getValue();
+            this.javaSturdyTopBlockStates = new IntOpenHashSet(sturdyTopBlockStates.length);
+            for (int blockState : sturdyTopBlockStates) {
+                if (blockState < 0 || blockState >= this.javaBlockStates.size() || !this.javaSturdyTopBlockStates.add(blockState)) {
+                    throw new RuntimeException("Invalid or duplicate sturdy-top Java block state: " + blockState);
+                }
             }
 
             final CompoundTag dataDrivenBedrockBlocksTag = this.readNbt("bedrock/data_driven_blocks.nbt");
@@ -1075,6 +1098,10 @@ public class BedrockMappingData extends MappingDataBase {
         return this.javaBlocks;
     }
 
+    public Set<String> getJavaInteractableBlocks() {
+        return this.javaInteractableBlocks;
+    }
+
     public BiMap<BlockState, Integer> getJavaBlockStates() {
         return this.javaBlockStates;
     }
@@ -1117,6 +1144,10 @@ public class BedrockMappingData extends MappingDataBase {
 
     public Map<String, IntSet> getJavaHeightMapBlockStates() {
         return this.javaHeightMapBlockStates;
+    }
+
+    public boolean hasSturdyTop(final int javaBlockState) {
+        return this.javaSturdyTopBlockStates.contains(javaBlockState);
     }
 
     public Set<String> getBedrockDataDrivenBlocks() {

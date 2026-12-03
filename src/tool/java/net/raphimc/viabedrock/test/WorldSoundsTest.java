@@ -19,6 +19,7 @@ package net.raphimc.viabedrock.test;
 
 import com.viaversion.nbt.tag.CompoundTag;
 import com.viaversion.viaversion.api.connection.StorableObject;
+import com.viaversion.viaversion.api.minecraft.BlockChangeRecord;
 import com.viaversion.viaversion.api.minecraft.BlockFace;
 import com.viaversion.viaversion.api.minecraft.BlockPosition;
 import com.viaversion.viaversion.api.minecraft.chunks.Chunk;
@@ -67,6 +68,8 @@ import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.ContainerID;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.GameType;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.HandSlot;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.ItemUseActionType;
+import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.ItemUseClientCooldownState;
+import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.ItemUsePredictedResult;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.ItemUseTriggerType;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.ItemVersion;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.SharedTypes_Legacy_ActorDamageCause;
@@ -76,6 +79,7 @@ import net.raphimc.viabedrock.protocol.data.enums.java.generated.PlayerActionAct
 import net.raphimc.viabedrock.protocol.data.enums.java.generated.SoundSource;
 import net.raphimc.viabedrock.protocol.data.generated.java.RegistryKeys;
 import net.raphimc.viabedrock.protocol.model.BedrockItem;
+import net.raphimc.viabedrock.protocol.model.BlockChangeEntry;
 import net.raphimc.viabedrock.protocol.model.BlockProperties;
 import net.raphimc.viabedrock.protocol.model.ItemEntry;
 import net.raphimc.viabedrock.protocol.model.PlayerAbilities;
@@ -140,6 +144,12 @@ public final class WorldSoundsTest extends UserConnectionImpl implements AutoClo
             }
             try (WorldSoundsTest test = new WorldSoundsTest(protocol, ProtocolConstants.JAVA_VERSION)) {
                 test.placeDoor("cherry_door", CHERRY_DOOR_ITEM_ID, "cherry_door", "cherry_planks");
+            }
+            try (WorldSoundsTest test = new WorldSoundsTest(protocol, ProtocolConstants.JAVA_VERSION)) {
+                test.placeDoorFromSide();
+            }
+            try (WorldSoundsTest test = new WorldSoundsTest(protocol, ProtocolConstants.JAVA_VERSION)) {
+                test.synchronizeDoorHalves();
             }
             try (WorldSoundsTest test = new WorldSoundsTest(protocol, ProtocolConstants.JAVA_VERSION)) {
                 test.placeBed();
@@ -333,6 +343,7 @@ public final class WorldSoundsTest extends UserConnectionImpl implements AutoClo
         this.chunks.tick();
         check(this.packets.isEmpty(), "Java received a placement acknowledgement with only the lower half confirmed");
         this.updateDoorHalf(upper, bedrockDoor, javaDoor, "upper", 1);
+        this.expectBlockUpdate(lower, doorStateId(javaDoor, "lower", "left", false));
         this.chunks.tick();
         this.expectBlockAcknowledgement(5);
 
@@ -375,7 +386,80 @@ public final class WorldSoundsTest extends UserConnectionImpl implements AutoClo
         check(this.packets.isEmpty(), "Unexpected Java packets remained after the bed placement");
     }
 
+    private void placeDoorFromSide() throws Exception {
+        this.prepareBlockInteractions(new ItemEntry("minecraft:cherry_door", CHERRY_DOOR_ITEM_ID, false, ItemVersion.None, null));
+        this.get(GameSessionStorage.class).setInventoryServerAuthoritative(true);
+        final BlockPosition support = blockPosition(BLOCK);
+        final BlockPosition wall = support.getRelative(BlockFace.TOP).getRelative(BlockFace.EAST);
+        final int planks = this.blockId("cherry_planks");
+        this.chunks.handleBlockChange(support, 0, planks);
+        this.chunks.handleBlockChange(wall, 0, planks);
+        this.updateHotbarStack(CHERRY_DOOR_ITEM_ID, "cherry_door", 3, 41);
+
+        final Position3f sideHit = new Position3f(0, 0.5F, 0.5F);
+        this.useItemOn(wall, 0, 1, 4, sideHit);
+        this.expectDoorPlacementTransaction(support, planks, CHERRY_DOOR_ITEM_ID, 3, 41, 1, new Position3f(0.999F, 1F, 0.5F));
+
+        final int workbench = this.blockId("crafting_table");
+        this.chunks.handleBlockChange(wall, 0, workbench);
+        this.useItemOn(wall, 0, 2, 4, sideHit);
+        this.expectDoorPlacementTransaction(wall, workbench, CHERRY_DOOR_ITEM_ID, 3, 41, 4, sideHit);
+    }
+
+    private void synchronizeDoorHalves() throws Exception {
+        this.prepareBlockInteractions();
+        final BlockPosition lower = blockPosition(BLOCK);
+        final BlockPosition upper = lower.getRelative(BlockFace.TOP);
+        final int lowerClosed = this.blocks.bedrockId(BlockState.fromString("minecraft:cherry_door[door_hinge_bit=0,minecraft:cardinal_direction=east,open_bit=0,upper_block_bit=0]"));
+        final int lowerOpen = this.blocks.bedrockId(BlockState.fromString("minecraft:cherry_door[door_hinge_bit=0,minecraft:cardinal_direction=east,open_bit=1,upper_block_bit=0]"));
+        final int upperPlaceholder = this.blocks.bedrockId(BlockState.fromString("minecraft:cherry_door[door_hinge_bit=1,minecraft:cardinal_direction=south,open_bit=0,upper_block_bit=1]"));
+        final int javaLowerClosed = doorStateId("cherry_door", "lower", "right", false);
+        final int javaUpperClosed = doorStateId("cherry_door", "upper", "right", false);
+        this.chunks.handleBlockChange(lower, 0, lowerClosed);
+        this.chunks.handleBlockChange(upper, 0, upperPlaceholder);
+        this.chunks.sendChunk(lower.x() >> 4, lower.z() >> 4);
+
+        final ByteBuf snapshot = this.expect(ClientboundPackets26_3.LEVEL_CHUNK_WITH_LIGHT);
+        try {
+            final CompoundTag biomes = this.get(GameSessionStorage.class).getJavaRegistries().getCompoundTag(RegistryKeys.WORLDGEN_BIOME);
+            final int blockBits = MathUtil.ceilLog2(BedrockProtocol.MAPPINGS.getJavaBlockStates().size());
+            final Chunk chunk = new ChunkType26_1(this.chunks.getWorldHeight() >> 4, blockBits, MathUtil.ceilLog2(biomes.size())).read(snapshot);
+            final int section = (lower.y() - this.chunks.getMinY()) >> 4;
+            check(chunk.getSections()[section].palette(PaletteType.BLOCKS).idAt(lower.x() & 15, lower.y() & 15, lower.z() & 15) == javaLowerClosed
+                    && chunk.getSections()[section].palette(PaletteType.BLOCKS).idAt(upper.x() & 15, upper.y() & 15, upper.z() & 15) == javaUpperClosed,
+                "The translated chunk did not synchronize the door's hinge and facing");
+        } finally {
+            snapshot.release();
+        }
+
+        this.updateBlock(lower, lowerOpen, doorStateId("cherry_door", "lower", "right", true));
+        this.expectBlockUpdate(upper, doorStateId("cherry_door", "upper", "right", true));
+        check(this.chunks.getBlockState(upper) == upperPlaceholder, "Door synchronization changed the stored Bedrock upper state");
+
+        final ByteBuf batch = Unpooled.buffer();
+        BedrockTypes.BLOCK_POSITION.write(batch, lower);
+        BedrockTypes.BLOCK_CHANGE_ENTRY_ARRAY.write(batch, new BlockChangeEntry[]{new BlockChangeEntry(lower, lowerClosed, 3, 0, 0)});
+        BedrockTypes.BLOCK_CHANGE_ENTRY_ARRAY.write(batch, new BlockChangeEntry[0]);
+        this.receive(ClientboundBedrockPackets.UPDATE_SUB_CHUNK_BLOCKS, batch);
+        final ByteBuf result = this.expect(ClientboundPackets26_3.SECTION_BLOCKS_UPDATE);
+        try {
+            result.readLong(); // Section position.
+            final BlockChangeRecord[] updates = Types.VAR_LONG_BLOCK_CHANGE_ARRAY.read(result);
+            check(updates.length == 2 && updates[0].getSectionY() == (lower.y() & 15) && updates[0].getBlockId() == javaLowerClosed
+                    && updates[1].getSectionY() == (upper.y() & 15) && updates[1].getBlockId() == javaUpperClosed && !result.isReadable(),
+                "A batched update did not close both door halves");
+        } finally {
+            result.release();
+        }
+        check(this.packets.isEmpty(), "Unexpected Java packets remained after updating the door halves");
+    }
+
     private void expectDoorPlacementTransaction(final BlockPosition support, final int supportStateId, final int doorItemId, final int count, final int stackId) {
+        this.expectDoorPlacementTransaction(support, supportStateId, doorItemId, count, stackId, 1, new Position3f(0.5F, 1F, 0.5F));
+    }
+
+    private void expectDoorPlacementTransaction(final BlockPosition support, final int supportStateId, final int doorItemId, final int count,
+                                                final int stackId, final int face, final Position3f hit) {
         final ByteBuf packet = this.inventoryTransactions.poll();
         check(packet != null, "Missing Bedrock door placement transaction");
         try {
@@ -385,9 +469,9 @@ public final class WorldSoundsTest extends UserConnectionImpl implements AutoClo
                 "The server-authoritative door placement sent speculative inventory actions");
             check(BedrockTypes.VAR_INT.read(packet) == ItemUseActionType.Place.getValue()
                     && packet.readUnsignedByte() == ItemUseTriggerType.Player_Input.getValue()
-                    && BedrockTypes.BLOCK_POSITION.read(packet).equals(support) && packet.readUnsignedByte() == 1
+                    && BedrockTypes.BLOCK_POSITION.read(packet).equals(support) && packet.readUnsignedByte() == face
                     && BedrockTypes.VAR_INT.read(packet) == 0 && packet.readUnsignedByte() == HandSlot.Mainhand.getValue(),
-                "The door placement did not use the selected hotbar slot on the top face of the support block");
+                "The door placement did not preserve the hotbar slot and corrected block face");
             check(packet.readShortLE() == doorItemId && packet.readUnsignedShortLE() == count
                     && BedrockTypes.UNSIGNED_VAR_INT.read(packet) == 0 && packet.readBoolean()
                     && BedrockTypes.VAR_INT.read(packet) == stackId && BedrockTypes.UNSIGNED_VAR_INT.read(packet) == 0,
@@ -395,8 +479,11 @@ public final class WorldSoundsTest extends UserConnectionImpl implements AutoClo
             packet.skipBytes(BedrockTypes.UNSIGNED_VAR_INT.read(packet)); // Item user data.
             BedrockTypes.POSITION_3F.read(packet); // Player position.
             final Position3f click = BedrockTypes.POSITION_3F.read(packet);
-            check(click.equals(new Position3f(0.5F, 1F, 0.5F)) && BedrockTypes.UNSIGNED_VAR_INT.read(packet) == supportStateId,
+            check(click.equals(hit) && BedrockTypes.UNSIGNED_VAR_INT.read(packet) == supportStateId,
                 "The door placement did not preserve the target hit and Bedrock block state");
+            check(packet.readUnsignedByte() == ItemUsePredictedResult.Failure.getValue()
+                    && packet.readUnsignedByte() == ItemUseClientCooldownState.Off.getValue() && !packet.isReadable(),
+                "The proxy reported a Bedrock-side placement prediction");
         } finally {
             packet.release();
         }
@@ -405,8 +492,12 @@ public final class WorldSoundsTest extends UserConnectionImpl implements AutoClo
     private void updateDoorHalf(final BlockPosition position, final String bedrockDoor, final String javaDoor, final String half, final int upperBlockBit) throws Exception {
         final BlockState bedrockState = BlockState.fromString(
             "minecraft:" + bedrockDoor + "[door_hinge_bit=0,minecraft:cardinal_direction=east,open_bit=0,upper_block_bit=" + upperBlockBit + "]");
-        final BlockState javaState = BlockState.fromString("minecraft:" + javaDoor + "[facing=north,half=" + half + ",hinge=left,open=false,powered=false]");
-        this.updateBlock(position, this.blocks.bedrockId(bedrockState), BedrockProtocol.MAPPINGS.getJavaBlockStates().get(javaState));
+        this.updateBlock(position, this.blocks.bedrockId(bedrockState), doorStateId(javaDoor, half, "left", false));
+    }
+
+    private static int doorStateId(final String javaDoor, final String half, final String hinge, final boolean open) {
+        return BedrockProtocol.MAPPINGS.getJavaBlockStates().get(BlockState.fromString(
+            "minecraft:" + javaDoor + "[facing=north,half=" + half + ",hinge=" + hinge + ",open=" + open + ",powered=false]"));
     }
 
     private void updateBlock(final BlockPosition position, final int bedrockStateId, final int javaStateId) throws Exception {
@@ -415,6 +506,10 @@ public final class WorldSoundsTest extends UserConnectionImpl implements AutoClo
         BedrockTypes.UNSIGNED_VAR_INT.write(packet, bedrockStateId);
         packet.writeByte(3).writeByte(0); // Neighbors and network flags, standard block layer.
         this.receive(ClientboundBedrockPackets.UPDATE_BLOCK, packet);
+        this.expectBlockUpdate(position, javaStateId);
+    }
+
+    private void expectBlockUpdate(final BlockPosition position, final int javaStateId) {
         final ByteBuf updated = this.expect(ClientboundPackets26_3.BLOCK_UPDATE);
         try {
             check(Types.BLOCK_POSITION1_14.read(updated).equals(position)
@@ -515,10 +610,14 @@ public final class WorldSoundsTest extends UserConnectionImpl implements AutoClo
     }
 
     private void useItemOn(final BlockPosition position, final int hand, final int sequence) throws Exception {
+        this.useItemOn(position, hand, sequence, 1, new Position3f(0.5F, 1F, 0.5F));
+    }
+
+    private void useItemOn(final BlockPosition position, final int hand, final int sequence, final int face, final Position3f hit) throws Exception {
         final ByteBuf packet = Unpooled.buffer();
         Types.VAR_INT.write(packet, hand);
         Types.BLOCK_POSITION1_14.write(packet, position);
-        packet.writeByte(1).writeFloat(0.5F).writeFloat(1).writeFloat(0.5F).writeBoolean(false).writeBoolean(false);
+        packet.writeByte(face).writeFloat(hit.x()).writeFloat(hit.y()).writeFloat(hit.z()).writeBoolean(false).writeBoolean(false);
         Types.VAR_INT.write(packet, sequence);
         this.receive(Direction.SERVERBOUND, ServerboundPackets26_3.USE_ITEM_ON, packet);
     }

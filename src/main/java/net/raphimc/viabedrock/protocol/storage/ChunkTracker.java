@@ -252,6 +252,42 @@ public class ChunkTracker extends StoredObject {
         return BedrockProtocol.MAPPINGS.getJavaBlockStates().inverse().get(javaStateId);
     }
 
+    public boolean isDoorState(final int bedrockStateId) {
+        return isJavaDoor(this.javaBlockState(bedrockStateId));
+    }
+
+    public BlockPosition getOtherDoorHalf(final BlockPosition position) {
+        return this.getOtherDoorHalf(position, this.javaBlockState(this.getBlockState(position)));
+    }
+
+    private BlockPosition getOtherDoorHalf(final BlockPosition position, final BlockState door) {
+        if (!isJavaDoor(door)) {
+            return null;
+        }
+        final boolean upper = "upper".equals(door.properties().get("half"));
+        final BlockPosition otherPosition = position.getRelative(upper ? BlockFace.BOTTOM : BlockFace.TOP);
+        return this.hasMatchingPart(otherPosition, door, "half", upper ? "lower" : "upper") ? otherPosition : null;
+    }
+
+    private static boolean isJavaDoor(final BlockState block) {
+        return block != null && block.properties().containsKey("hinge");
+    }
+
+    private int remapDoorBlockState(final BlockPosition position, final int javaStateId) {
+        final BlockState door = BedrockProtocol.MAPPINGS.getJavaBlockStates().inverse().get(javaStateId);
+        final BlockPosition otherPosition = this.getOtherDoorHalf(position, door);
+        if (otherPosition == null) {
+            return javaStateId;
+        }
+
+        // Bedrock takes the facing and open state from the lower half and the hinge from the upper half.
+        final BlockState other = this.javaBlockState(this.getBlockState(otherPosition));
+        final BlockState combined = "upper".equals(door.properties().get("half"))
+            ? door.withProperties(Map.of("facing", other.properties().get("facing"), "open", other.properties().get("open")))
+            : door.withProperty("hinge", other.properties().get("hinge"));
+        return BedrockProtocol.MAPPINGS.getJavaBlockStates().getOrDefault(combined, javaStateId);
+    }
+
     private boolean hasMatchingPart(final BlockPosition position, final BlockState block, final String property, final String expectedPart) {
         final BlockState other = this.javaBlockState(this.getBlockState(position));
         return other != null && block.namespacedIdentifier().equals(other.namespacedIdentifier()) && expectedPart.equals(other.properties().get(property));
@@ -269,13 +305,21 @@ public class ChunkTracker extends StoredObject {
             }
             this.blockPlacements.removeFirst();
             sequence = placement.sequence();
-            if (confirmed != null && !this.blockPlacements.isEmpty()) {
-                // A rapidly placed block can be the support for the next placement.
+            if (confirmed != null) {
                 final int confirmedState = this.getBlockState(confirmed.position);
+                ViaBedrock.getPlatform().getLogger().log(Level.FINE, "Confirmed block interaction " + sequence + " at "
+                    + confirmed.position + " with state " + this.javaBlockState(confirmedState));
+                // A rapidly placed block can be the support for the next placement.
                 for (BlockPlacement pending : this.blockPlacements) {
                     pending.clicked().updateOriginalState(confirmed.position, confirmedState);
                     pending.adjacent().updateOriginalState(confirmed.position, confirmedState);
                 }
+            } else {
+                final BlockPosition clicked = placement.clicked().position;
+                final BlockPosition adjacent = placement.adjacent().position;
+                ViaBedrock.getPlatform().getLogger().log(Level.FINE, "Block interaction " + sequence + " timed out with clicked state "
+                    + this.javaBlockState(this.getBlockState(clicked)) + " at " + clicked + " and adjacent state "
+                    + this.javaBlockState(this.getBlockState(adjacent)) + " at " + adjacent);
             }
         }
         if (this.blockPlacements.isEmpty()) {
@@ -324,18 +368,16 @@ public class ChunkTracker extends StoredObject {
 
     public int getJavaBlockState(final BlockPosition blockPosition) {
         final BedrockChunkSection chunkSection = this.getChunkSection(blockPosition);
-        if (chunkSection == null) {
+        if (chunkSection == null || chunkSection.palettesCount(PaletteType.BLOCKS) == 0) {
             return ProtocolConstants.JAVA_AIR_ID;
         }
+        return this.getJavaBlockState(chunkSection, blockPosition);
+    }
 
+    private int getJavaBlockState(final BedrockChunkSection section, final BlockPosition blockPosition) {
         final int sectionX = blockPosition.x() & 15;
         final int sectionY = blockPosition.y() & 15;
         final int sectionZ = blockPosition.z() & 15;
-
-        return this.getJavaBlockState(chunkSection, sectionX, sectionY, sectionZ);
-    }
-
-    public int getJavaBlockState(final BedrockChunkSection section, final int sectionX, final int sectionY, final int sectionZ) {
         final BlockStateRewriter blockStateRewriter = this.user().get(BlockStateRewriter.class);
         final List<DataPalette> blockPalettes = section.palettes(PaletteType.BLOCKS);
 
@@ -344,6 +386,8 @@ public class ChunkTracker extends StoredObject {
         if (remappedBlockState == -1) {
             ViaBedrock.getPlatform().getLogger().log(Level.WARNING, "Missing block state: " + blockState0);
             remappedBlockState = ProtocolConstants.JAVA_AIR_ID;
+        } else {
+            remappedBlockState = this.remapDoorBlockState(blockPosition, remappedBlockState);
         }
 
         final int airId = this.bedrockAirId();
@@ -518,7 +562,7 @@ public class ChunkTracker extends StoredObject {
         }
         final String tag = blockStateRewriter.tag(blockState);
 
-        int remappedBlockState = this.getJavaBlockState(section, sectionX, sectionY, sectionZ);
+        int remappedBlockState = this.getJavaBlockState(section, blockPosition);
         if (!Objects.equals(prevTag, tag)) {
             this.getChunk(blockPosition.x() >> 4, blockPosition.z() >> 4).removeBlockEntityAt(blockPosition);
             entityTracker.removeItemFrame(blockPosition);
@@ -671,8 +715,11 @@ public class ChunkTracker extends StoredObject {
                 }
 
                 final String[] paletteIndexBlockStateTags = new String[remappedBlockPalette.size()];
+                final boolean[] paletteIndexDoorStates = new boolean[remappedBlockPalette.size()];
                 for (int i = 0; i < remappedBlockPalette.size(); i++) {
-                    paletteIndexBlockStateTags[i] = blockStateRewriter.tag(remappedBlockPalette.idByIndex(i));
+                    final int bedrockStateId = remappedBlockPalette.idByIndex(i);
+                    paletteIndexBlockStateTags[i] = blockStateRewriter.tag(bedrockStateId);
+                    paletteIndexDoorStates[i] = this.isDoorState(bedrockStateId);
                 }
                 remappedBlockPalette.replaceIds(bedrockBlockState -> {
                     final int javaBlockState = blockStateRewriter.javaId(bedrockBlockState);
@@ -687,8 +734,12 @@ public class ChunkTracker extends StoredObject {
                 for (int y = 0; y < 16; y++) {
                     for (int z = 0; z < 16; z++) {
                         for (int x = 0; x < 16; x++) {
-                            final String tag = paletteIndexBlockStateTags[remappedBlockPalette.paletteIndexAt(remappedBlockPalette.index(x, y, z))];
-                            if (tag != null) {
+                            final int paletteIndex = remappedBlockPalette.paletteIndexAt(remappedBlockPalette.index(x, y, z));
+                            final String tag = paletteIndexBlockStateTags[paletteIndex];
+                            if (paletteIndexDoorStates[paletteIndex]) {
+                                final BlockPosition position = new BlockPosition((chunk.getX() << 4) + x, this.minY + (idx << 4) + y, (chunk.getZ() << 4) + z);
+                                remappedBlockPalette.setIdAt(x, y, z, this.remapDoorBlockState(position, remappedBlockPalette.idByIndex(paletteIndex)));
+                            } else if (tag != null) {
                                 if (BlockEntityRewriter.isBlockEntity(tag)) {
                                     final int absY = this.minY + (idx << 4) + y;
                                     final BlockPosition position = new BlockPosition((chunk.getX() << 4) + x, absY, (chunk.getZ() << 4) + z);

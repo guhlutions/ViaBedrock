@@ -309,6 +309,11 @@ public final class InventoryPackets {
 
             final InventoryTracker inventoryTracker = wrapper.user().get(InventoryTracker.class);
             final Container container = inventoryTracker.getContainerClientbound((byte) containerId, containerName, storageItem);
+            if (container == inventoryTracker.getInventoryContainer() && slot == inventoryTracker.getInventoryContainer().getSelectedHotbarSlot()) {
+                final String identifier = itemRewriter.getItems().inverse().get(item.identifier());
+                ViaBedrock.getPlatform().getLogger().log(Level.FINE, "Bedrock updated selected hotbar slot " + slot + " to "
+                    + identifier + " x" + item.amount() + " (net ID " + item.netId() + ", item state " + item.networkBlockRuntimeId() + ")");
+            }
             final Container station = container == inventoryTracker.getHudContainer() ? inventoryTracker.getStationForHudSlot(slot) : null;
             if (station != null) {
                 container.setItem(slot, item);

@@ -17,28 +17,34 @@
  */
 package net.raphimc.viabedrock.protocol.rewriter;
 
+import com.google.common.collect.Iterables;
 import com.viaversion.nbt.tag.CompoundTag;
 import com.viaversion.viaversion.api.connection.UserConnection;
 import com.viaversion.viaversion.api.minecraft.BlockPosition;
 import com.viaversion.viaversion.api.minecraft.EulerAngle;
+import com.viaversion.viaversion.api.minecraft.VillagerData;
 import com.viaversion.viaversion.api.minecraft.entities.EntityTypes26_3;
 import com.viaversion.viaversion.api.minecraft.entitydata.EntityData;
 import com.viaversion.viaversion.api.minecraft.entitydata.EntityDataType;
 import com.viaversion.viaversion.api.type.types.version.VersionedTypes;
 import com.viaversion.viaversion.util.Key;
 import net.raphimc.viabedrock.ViaBedrock;
+import net.raphimc.viabedrock.api.model.entity.ArmadilloEntity;
 import net.raphimc.viabedrock.api.model.entity.Entity;
 import net.raphimc.viabedrock.api.model.entity.LivingEntity;
 import net.raphimc.viabedrock.api.model.entity.properties.EntityProperty;
 import net.raphimc.viabedrock.api.model.entity.properties.EntityPropertyList;
+import net.raphimc.viabedrock.api.util.MathUtil;
 import net.raphimc.viabedrock.protocol.BedrockProtocol;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.ActorDataIds;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.ActorFlags;
 import net.raphimc.viabedrock.protocol.data.generated.java.EntityDataFields;
+import net.raphimc.viabedrock.protocol.data.generated.java.RegistryKeys;
 import net.raphimc.viabedrock.protocol.model.EntityAttribute;
 import net.raphimc.viabedrock.protocol.model.EntityProperties;
 import net.raphimc.viabedrock.protocol.storage.EntityPropertyTracker;
 import net.raphimc.viabedrock.protocol.storage.EntityTracker;
+import net.raphimc.viabedrock.protocol.storage.GameSessionStorage;
 import net.raphimc.viabedrock.protocol.types.entitydata.EntityDataTypesBedrock;
 
 import java.util.Iterator;
@@ -186,6 +192,20 @@ public final class EntityMetadataRewriter {
                     javaEntityData.add(new EntityData(entity.getJavaEntityDataIndex(EntityDataFields.LAYING_EGG), VersionedTypes.V26_3.entityDataTypes().booleanType, bedrockFlags.contains(ActorFlags.LAYING_EGG)));
                 }
 
+                if (entity.javaType().isOrHasParent(EntityTypes26_3.ABSTRACT_HORSE)) {
+                    byte horseFlags = 0;
+                    if (bedrockFlags.contains(ActorFlags.TAMED)) {
+                        horseFlags |= 0x02;
+                    }
+                    if (bedrockFlags.contains(ActorFlags.EATING)) {
+                        horseFlags |= 0x10;
+                    }
+                    if (bedrockFlags.contains(ActorFlags.STANDING)) {
+                        horseFlags |= 0x20;
+                    }
+                    javaEntityData.add(new EntityData(entity.getJavaEntityDataIndex(EntityDataFields.FLAGS), VersionedTypes.V26_3.entityDataTypes().byteType, horseFlags));
+                }
+
                 if (entity.javaType().isOrHasParent(EntityTypes26_3.ABSTRACT_CHESTED_HORSE)) {
                     javaEntityData.add(new EntityData(entity.getJavaEntityDataIndex(EntityDataFields.CHEST), VersionedTypes.V26_3.entityDataTypes().booleanType, bedrockFlags.contains(ActorFlags.CHESTED)));
                 }
@@ -254,7 +274,15 @@ public final class EntityMetadataRewriter {
                 }
 
             }
-            case VARIANT -> {
+            case VARIANT, MARK_VARIANT, TRADE_TIER -> {
+                // Legacy Bedrock villagers use different profession IDs.
+                if (entity.type().equals("minecraft:villager_v2") || entity.type().equals("minecraft:zombie_villager_v2")) {
+                    rewriteVillagerData(entity, javaEntityData);
+                    break;
+                }
+                if (id != ActorDataIds.VARIANT) {
+                    return false;
+                }
                 final int variant = readNumber(entityData).intValue();
 
                 switch (entity.javaType()) {
@@ -278,6 +306,16 @@ public final class EntityMetadataRewriter {
                     }
                     case HORSE -> {
                         javaEntityData.add(new EntityData(entity.getJavaEntityDataIndex(EntityDataFields.TYPE_VARIANT), VersionedTypes.V26_3.entityDataTypes().varIntType, variant));
+                    }
+                    case LLAMA, TRADER_LLAMA -> {
+                        final int javaVariant = switch (variant) {
+                            case 0, 1, 2, 3 -> variant;
+                            default -> {
+                                ViaBedrock.getPlatform().getLogger().warning("Unknown llama variant " + variant + ", defaulting to CREAMY.");
+                                yield 0;
+                            }
+                        };
+                        javaEntityData.add(new EntityData(entity.getJavaEntityDataIndex(EntityDataFields.VARIANT), VersionedTypes.V26_3.entityDataTypes().varIntType, javaVariant));
                     }
                     case FROG -> {
                         final int javaVariant = switch (variant) {
@@ -337,9 +375,31 @@ public final class EntityMetadataRewriter {
                         final int javaVariant = variant;
                         javaEntityData.add(new EntityData(entity.getJavaEntityDataIndex(EntityDataFields.VARIANT), VersionedTypes.V26_3.entityDataTypes().varIntType, javaVariant));
                     }
-                    case CAT -> { // TODO: Test when I can
-                        final int javaVariant = variant;
-                        javaEntityData.add(new EntityData(entity.getJavaEntityDataIndex(EntityDataFields.VARIANT), VersionedTypes.V26_3.entityDataTypes().varIntType, javaVariant));
+                    case CAT -> {
+                        final String javaVariant = switch (variant) {
+                            case 0 -> "minecraft:white";
+                            case 1 -> "minecraft:black";
+                            case 2 -> "minecraft:red";
+                            case 3 -> "minecraft:siamese";
+                            case 4 -> "minecraft:british_shorthair";
+                            case 5 -> "minecraft:calico";
+                            case 6 -> "minecraft:persian";
+                            case 7 -> "minecraft:ragdoll";
+                            case 8 -> "minecraft:tabby";
+                            case 9 -> "minecraft:all_black";
+                            case 10 -> "minecraft:jellie";
+                            default -> {
+                                ViaBedrock.getPlatform().getLogger().warning("Unknown cat variant " + variant + ", defaulting to BLACK.");
+                                yield "minecraft:black";
+                            }
+                        };
+                        final CompoundTag catVariants = user.get(GameSessionStorage.class).getJavaRegistries().getCompoundTag(RegistryKeys.CAT_VARIANT);
+                        final int javaVariantId = Iterables.indexOf(catVariants.keySet(), javaVariant::equals);
+                        if (javaVariantId == -1) {
+                            ViaBedrock.getPlatform().getLogger().warning("Missing cat variant " + javaVariant + " in the Java registry.");
+                            break;
+                        }
+                        javaEntityData.add(new EntityData(entity.getJavaEntityDataIndex(EntityDataFields.VARIANT), VersionedTypes.V26_3.entityDataTypes().catVariantType, javaVariantId));
                     }
                     default -> {
                         if (variant != 0) { // For some reason bedrock seems to send variant 0 for many entities that don't have variants
@@ -369,9 +429,15 @@ public final class EntityMetadataRewriter {
                 }
             }
             case OWNER -> {
+                if (entity.javaType().isOrHasParent(EntityTypes26_3.ABSTRACT_HORSE)) {
+                    break; // The Java client gets horse taming state from the horse flags.
+                }
                 final long ownerId = readNumber(entityData).longValue();
                 if (ownerId == -1) {
                     break; // No owner
+                }
+                if (entity.javaType().is(EntityTypes26_3.ITEM)) {
+                    break; // The Bedrock server enforces who can pick up a dropped item.
                 }
                 final Entity ownerEntity = entityTracker.getEntityByUid(ownerId);
                 if (ownerEntity == null) {
@@ -742,6 +808,46 @@ public final class EntityMetadataRewriter {
         return true;
     }
 
+    private static void rewriteVillagerData(final Entity entity, final List<EntityData> javaEntityData) {
+        // Java 26.3 uses the built-in villager type and profession registry IDs.
+        final int type = switch (getIntEntityData(entity, ActorDataIds.MARK_VARIANT)) {
+            case 1 -> 0; // DESERT
+            case 2 -> 1; // JUNGLE
+            case 3 -> 3; // SAVANNA
+            case 4 -> 4; // SNOW
+            case 5 -> 5; // SWAMP
+            case 6 -> 6; // TAIGA
+            default -> 2; // PLAINS
+        };
+        final int profession = switch (getIntEntityData(entity, ActorDataIds.VARIANT)) {
+            case 1 -> 5; // FARMER
+            case 2 -> 6; // FISHERMAN
+            case 3 -> 12; // SHEPHERD
+            case 4 -> 7; // FLETCHER
+            case 5 -> 9; // LIBRARIAN
+            case 6 -> 3; // CARTOGRAPHER
+            case 7 -> 4; // CLERIC
+            case 8 -> 1; // ARMORER
+            case 9 -> 14; // WEAPONSMITH
+            case 10 -> 13; // TOOLSMITH
+            case 11 -> 2; // BUTCHER
+            case 12 -> 8; // LEATHERWORKER
+            case 13 -> 10; // MASON
+            case 14 -> 11; // NITWIT
+            default -> 0; // NONE
+        };
+        final int level = MathUtil.clamp(getIntEntityData(entity, ActorDataIds.TRADE_TIER), 0, 4) + 1;
+        final int index = entity.getJavaEntityDataIndex(EntityDataFields.VILLAGER_DATA);
+        // Several Bedrock fields can change in the same packet. Send only the latest combined value.
+        javaEntityData.removeIf(data -> data.id() == index);
+        javaEntityData.add(new EntityData(index, VersionedTypes.V26_3.entityDataTypes().villagerDataType, new VillagerData(type, profession, level)));
+    }
+
+    private static int getIntEntityData(final Entity entity, final ActorDataIds id) {
+        final EntityData data = entity.entityData().get(id);
+        return data != null ? data.<Integer>value() : 0;
+    }
+
     public static void rewriteProperties(final UserConnection user, final Entity entity, final EntityProperties properties, final List<EntityData> javaEntityData) {
         final EntityPropertyTracker epTracker = user.get(EntityPropertyTracker.class);
         final CompoundTag registries = BedrockProtocol.MAPPINGS.getJavaRegistries();
@@ -790,6 +896,10 @@ public final class EntityMetadataRewriter {
 
                 ViaBedrock.getPlatform().getLogger().warning("Received int property " + integerProperty.identifier() + " for entity " + entity.type() + " with value " + value);
             } else if (property instanceof EntityProperty.EnumProperty enumProperty) {
+                if (i < 0 || i >= enumProperty.possibleValues().length) {
+                    ViaBedrock.getPlatform().getLogger().warning("Received invalid enum value " + i + " for property " + enumProperty.identifier() + " on entity " + entity.type());
+                    continue;
+                }
                 final String value = enumProperty.possibleValues()[i];
 
                 switch (enumProperty.identifier()) {
@@ -869,6 +979,13 @@ public final class EntityMetadataRewriter {
                             } else {
                                 ViaBedrock.getPlatform().getLogger().warning("Failed to find sound variant " + namespacedVariant + " in registry " + registryName + " for entity " + entity.type());
                             }
+                        }
+                    }
+                    case "minecraft:armadillo_state" -> {
+                        if (entity instanceof ArmadilloEntity armadillo) {
+                            armadillo.translateState(value, javaEntityData);
+                        } else {
+                            ViaBedrock.getPlatform().getLogger().warning("Received armadillo_state for non-ARMADILLO entity " + entity.type());
                         }
                     }
                     case "minecraft:chest_interaction" -> {

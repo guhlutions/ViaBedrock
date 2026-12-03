@@ -23,7 +23,6 @@ import com.viaversion.viaversion.api.connection.UserConnection;
 import com.viaversion.viaversion.api.minecraft.BlockPosition;
 import com.viaversion.viaversion.api.minecraft.Holder;
 import com.viaversion.viaversion.api.protocol.packet.PacketWrapper;
-import com.viaversion.viaversion.api.protocol.remapper.PacketHandlers;
 import com.viaversion.viaversion.api.protocol.version.ProtocolVersion;
 import com.viaversion.viaversion.api.type.Types;
 import com.viaversion.viaversion.api.type.types.version.VersionedTypes;
@@ -67,7 +66,6 @@ import net.raphimc.viabedrock.protocol.BedrockProtocol;
 import net.raphimc.viabedrock.protocol.ClientboundBedrockPackets;
 import net.raphimc.viabedrock.protocol.ServerboundBedrockPackets;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.*;
-import net.raphimc.viabedrock.protocol.data.enums.java.generated.ContainerInput;
 import net.raphimc.viabedrock.protocol.data.enums.java.generated.EquipmentSlot;
 import net.raphimc.viabedrock.protocol.model.BedrockItem;
 import net.raphimc.viabedrock.protocol.model.FullContainerName;
@@ -87,8 +85,6 @@ public final class InventoryPackets {
 
     public static void register(final BedrockProtocol protocol) {
         protocol.registerClientbound(ClientboundBedrockPackets.CONTAINER_OPEN, ClientboundPackets26_3.OPEN_SCREEN, wrapper -> {
-            final ChunkTracker chunkTracker = wrapper.user().get(ChunkTracker.class);
-            final BlockStateRewriter blockStateRewriter = wrapper.user().get(BlockStateRewriter.class);
             final InventoryTracker inventoryTracker = wrapper.user().get(InventoryTracker.class);
             final byte containerId = wrapper.read(Types.BYTE); // container id
             final byte rawType = wrapper.read(Types.BYTE); // type
@@ -107,6 +103,14 @@ public final class InventoryPackets {
                 wrapper.cancel();
                 return;
             }
+            if (type == ContainerType.INVENTORY) {
+                inventoryTracker.setCurrentContainer(new InventoryContainer(wrapper.user(), containerId, position, inventoryTracker.getInventoryContainer()));
+                wrapper.cancel();
+                return;
+            }
+
+            final ChunkTracker chunkTracker = wrapper.user().get(ChunkTracker.class);
+            final BlockStateRewriter blockStateRewriter = wrapper.user().get(BlockStateRewriter.class);
             final BedrockBlockEntity blockEntity = chunkTracker.getBlockEntity(position);
             TextComponent title = new TranslationComponent("container." + blockStateRewriter.tag(chunkTracker.getBlockState(position)));
             if (blockEntity != null && blockEntity.tag().get("CustomName") instanceof StringTag customNameTag) {
@@ -115,11 +119,6 @@ public final class InventoryPackets {
 
             final Container container;
             switch (type) {
-                case INVENTORY -> {
-                    inventoryTracker.setCurrentContainer(new InventoryContainer(wrapper.user(), containerId, position, inventoryTracker.getInventoryContainer()));
-                    wrapper.cancel();
-                    return;
-                }
                 case CONTAINER -> container = new ChestContainer(wrapper.user(), containerId, title, position, 27);
                 case NONE, CAULDRON, JUKEBOX, ARMOR, HAND, HUD, DECORATED_POT -> { // Bedrock client can't open these containers
                     wrapper.cancel();
@@ -139,28 +138,27 @@ public final class InventoryPackets {
             wrapper.write(Types.VAR_INT, BedrockProtocol.MAPPINGS.getBedrockToJavaContainers().get(type)); // type
             wrapper.write(Types.TAG, TextUtil.textComponentToNbt(title)); // title
         });
-        protocol.registerClientbound(ClientboundBedrockPackets.CONTAINER_CLOSE, ClientboundPackets26_3.CONTAINER_CLOSE, new PacketHandlers() {
-            @Override
-            protected void register() {
-                map(Types.BYTE, Types.VAR_INT); // container id
-                handler(wrapper -> {
-                    final ContainerType containerType = ContainerType.getByValue(wrapper.read(Types.BYTE)); // type
-                    final boolean serverInitiated = wrapper.read(Types.BOOLEAN); // server initiated
+        protocol.registerClientbound(ClientboundBedrockPackets.CONTAINER_CLOSE, ClientboundPackets26_3.CONTAINER_CLOSE, wrapper -> {
+            final byte containerId = wrapper.read(Types.BYTE); // container id
+            final ContainerType containerType = ContainerType.getByValue(wrapper.read(Types.BYTE)); // type
+            final boolean serverInitiated = wrapper.read(Types.BOOLEAN); // server initiated
+            final InventoryTracker inventoryTracker = wrapper.user().get(InventoryTracker.class);
+            final Container container = serverInitiated ? inventoryTracker.getCurrentContainer() : inventoryTracker.getPendingCloseContainer();
+            if (container == null || (containerId != -1 && containerId != container.containerId())) {
+                wrapper.cancel();
+                return;
+            }
 
-                    final InventoryTracker inventoryTracker = wrapper.user().get(InventoryTracker.class);
-                    final Container container = serverInitiated ? inventoryTracker.getCurrentContainer() : inventoryTracker.getPendingCloseContainer();
-                    if (container == null) {
-                        wrapper.cancel();
-                        return;
-                    }
-
-                    if (serverInitiated && containerType != container.type()) {
-                        ViaBedrock.getPlatform().getLogger().log(Level.WARNING, "Server tried to close container, but container type was not correct");
-                        wrapper.cancel();
-                        return;
-                    }
-                    inventoryTracker.setCurrentContainerClosed(serverInitiated);
-                });
+            if (serverInitiated && containerType != container.type()) {
+                ViaBedrock.getPlatform().getLogger().log(Level.WARNING, "Server tried to close container, but container type was not correct");
+                wrapper.cancel();
+                return;
+            }
+            inventoryTracker.setCurrentContainerClosed(serverInitiated);
+            if (serverInitiated) {
+                wrapper.write(Types.VAR_INT, (int) container.javaContainerId()); // container id
+            } else {
+                wrapper.cancel(); // The Java screen is already closed.
             }
         });
         protocol.registerClientbound(ClientboundBedrockPackets.INVENTORY_CONTENT, ClientboundPackets26_3.CONTAINER_SET_CONTENT, wrapper -> {
@@ -200,6 +198,9 @@ public final class InventoryPackets {
             } else {
                 wrapper.cancel();
             }
+        });
+        protocol.registerClientbound(ClientboundBedrockPackets.ITEM_STACK_RESPONSE, null, wrapper -> {
+            wrapper.user().get(InventoryTracker.class).getStackRequests().handleResponse(wrapper);
         });
         protocol.registerClientbound(ClientboundBedrockPackets.MODAL_FORM_REQUEST, ClientboundPackets26_3.SHOW_DIALOG, wrapper -> {
             final InventoryTracker inventoryTracker = wrapper.user().get(InventoryTracker.class);
@@ -399,39 +400,7 @@ public final class InventoryPackets {
         });
 
         protocol.registerServerbound(ServerboundPackets26_3.CONTAINER_CLICK, null, wrapper -> {
-            wrapper.cancel();
-            final int containerId = wrapper.read(Types.VAR_INT); // container id
-            final int revision = wrapper.read(Types.VAR_INT); // revision
-            final short slot = wrapper.read(Types.SHORT); // slot
-            final byte button = wrapper.read(Types.BYTE); // button
-            final ContainerInput action = ContainerInput.values()[wrapper.read(Types.VAR_INT)]; // action
-
-            final InventoryTracker inventoryTracker = wrapper.user().get(InventoryTracker.class);
-            if (inventoryTracker.getPendingCloseContainer() != null) {
-                wrapper.cancel();
-                return;
-            }
-            final Container container = inventoryTracker.getContainerServerbound((byte) containerId);
-            if (container == null) {
-                if (containerId == ContainerID.CONTAINER_ID_INVENTORY.getValue()) {
-                    // Bedrock client can send multiple OpenInventory requests if the server doesn't respond, so this is fine here
-                    final PacketWrapper interact = PacketWrapper.create(ServerboundBedrockPackets.INTERACT, wrapper.user());
-                    interact.write(Types.UNSIGNED_BYTE, (short) InteractPacketPayload_Action.OpenInventory.getValue()); // action
-                    interact.write(BedrockTypes.UNSIGNED_VAR_LONG, wrapper.user().get(EntityTracker.class).getClientPlayer().runtimeId()); // target entity runtime id
-                    interact.write(BedrockTypes.OPTIONAL_POSITION_3F, null); // position
-                    interact.sendToServer(BedrockProtocol.class);
-                    PacketFactory.sendJavaContainerSetContent(wrapper.user(), inventoryTracker.getInventoryContainer());
-                }
-
-                wrapper.cancel();
-                return;
-            }
-            if (!container.handleClick(revision, slot, button, action)) {
-                if (container.type() != ContainerType.INVENTORY) {
-                    PacketFactory.sendJavaContainerSetContent(wrapper.user(), inventoryTracker.getInventoryContainer());
-                }
-                PacketFactory.sendJavaContainerSetContent(wrapper.user(), container);
-            }
+            wrapper.user().get(InventoryTracker.class).getStackRequests().handleClick(wrapper);
         });
         protocol.registerServerbound(ServerboundPackets26_3.SET_CREATIVE_MODE_SLOT, null, wrapper -> {
             wrapper.cancel();
@@ -502,27 +471,10 @@ public final class InventoryPackets {
             wrapper.write(BedrockTypes.STRING, form.serializeResponse() + '\n'); // response
             wrapper.write(Types.BOOLEAN, false); // has cancel reason
         });
-        protocol.registerServerbound(ServerboundPackets26_3.CONTAINER_CLOSE, ServerboundBedrockPackets.CONTAINER_CLOSE, new PacketHandlers() {
-            @Override
-            protected void register() {
-                map(Types.VAR_INT, Types.BYTE); // container id
-                create(Types.BYTE, (byte) ContainerType.NONE.getValue()); // type
-                create(Types.BOOLEAN, false); // server initiated
-                handler(wrapper -> {
-                    final InventoryTracker inventoryTracker = wrapper.user().get(InventoryTracker.class);
-                    final byte containerId = wrapper.get(Types.BYTE, 0);
-                    final Container container = inventoryTracker.getContainerServerbound(containerId);
-                    if (container == null) {
-                        wrapper.cancel();
-                        return;
-                    }
-
-                    if (container.javaContainerId() != container.containerId()) {
-                        wrapper.set(Types.BYTE, 0, container.containerId());
-                    }
-                    inventoryTracker.markPendingClose(container);
-                });
-            }
+        protocol.registerServerbound(ServerboundPackets26_3.CONTAINER_CLOSE, null, wrapper -> {
+            wrapper.cancel();
+            final int containerId = wrapper.read(Types.VAR_INT);
+            wrapper.user().get(InventoryTracker.class).getStackRequests().close(containerId);
         });
         protocol.registerServerbound(ServerboundPackets26_3.SET_CARRIED_ITEM, ServerboundBedrockPackets.MOB_EQUIPMENT, wrapper -> {
             final short slot = wrapper.read(Types.SHORT); // slot

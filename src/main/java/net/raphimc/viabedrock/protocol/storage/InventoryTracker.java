@@ -56,6 +56,7 @@ public class InventoryTracker extends StoredObject {
     private final ArmorContainer armorContainer = new ArmorContainer(this.user());
     private final HudContainer hudContainer = new HudContainer(this.user());
     private final Map<FullContainerName, BundleContainer> dynamicContainerRegistry = new HashMap<>();
+    private final InventoryStackRequests stackRequests = new InventoryStackRequests(this.user(), this);
 
     private Container currentContainer = null;
     private Container pendingCloseContainer = null;
@@ -115,12 +116,14 @@ public class InventoryTracker extends StoredObject {
             this.currentContainer = null;
         }
         this.pendingCloseContainer = container;
+        this.stackRequests.containerClosed(container);
     }
 
     public void setCurrentContainerClosed(final boolean serverInitiated) {
         if (serverInitiated) {
             PacketFactory.sendBedrockContainerClose(this.user(), this.currentContainer.containerId(), ContainerType.NONE);
         }
+        this.stackRequests.containerClosed(serverInitiated ? this.currentContainer : this.pendingCloseContainer);
         this.currentContainer = null;
         this.pendingCloseContainer = null;
     }
@@ -139,6 +142,7 @@ public class InventoryTracker extends StoredObject {
     }
 
     public void tick() {
+        this.stackRequests.tick();
         if (this.currentContainer != null && this.currentContainer.position() != null) {
             if (this.currentContainer.type() == ContainerType.INVENTORY) {
                 return;
@@ -188,6 +192,10 @@ public class InventoryTracker extends StoredObject {
         return this.hudContainer;
     }
 
+    public InventoryStackRequests getStackRequests() {
+        return this.stackRequests;
+    }
+
     public Container getCurrentContainer() {
         return this.currentContainer;
     }
@@ -197,6 +205,7 @@ public class InventoryTracker extends StoredObject {
             throw new IllegalStateException("There is already another container open");
         }
         this.currentContainer = container;
+        this.stackRequests.containerOpened(container);
     }
 
     public Container getPendingCloseContainer() {
